@@ -186,6 +186,9 @@ in
     assert !(accepts (validConfig // { debugPort = 32000; }));
     assert accepts (validConfig // { autoJoin = "Gamemaster"; });
     assert !(accepts (validConfig // { autoJoin = ""; }));
+    assert accepts (validConfig // { watchReady.ok = "compiled"; });
+    assert !(accepts (validConfig // { watchReady.done = "compiled"; }));
+    assert !(accepts (validConfig // { watchReady.error = ""; }));
     pkgs.runCommand "start-dev-config-validation" { } "touch $out";
   development-runtime =
     pkgs.runCommand "start-dev-runtime-tests"

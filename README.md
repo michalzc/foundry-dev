@@ -157,6 +157,7 @@ development = {
 | `browserProfile` | `".dev/chromium"` | Persistent profile path, relative to the Git root or absolute |
 | `debugPort` | `9222` | Chromium debugging port, 1024–65535 |
 | `autoJoin` | `null` | User to join the world as on every start, e.g. `"Gamemaster"` |
+| `watchReady` | `{ }` (Vite defaults) | Regular expressions for the watcher's `start`, `ok` and `error` lines; see below |
 
 IDs must be lowercase slugs. Command arrays are passed directly to the process;
 there is no shell expansion. Both development ports must be at least 1024 and
@@ -174,6 +175,7 @@ start-dev --join="Game Master"
 nix run .#start-dev
 nix run .#start-dev -- --watch
 start-dev status              # see below
+start-dev reload              # see below
 ```
 
 The generated command uses packaged Node.js and `start-foundry`. It discovers
@@ -219,8 +221,7 @@ when necessary, and verifies activation. It preserves other module settings,
 does not download dependencies, and fails on missing or incompatible packages.
 Player credentials are never configured.
 
-`--watch` starts the configured watcher after initialization. Reload the browser
-after rebuilding. Ctrl+C or closing Chromium ends the session and stops owned
+`--watch` starts the configured watcher after initialization. Ctrl+C or closing Chromium ends the session and stops owned
 process groups, with a five-second graceful shutdown period. Occupied server or
 debugging ports are refused. Do not run another Foundry instance using the same
 output during a build, because build commands can replace compendium databases.
@@ -238,7 +239,7 @@ deleted when the session ends:
   "watch": true,
   "ready": true,
   "joined": "Gamemaster",
-  "build": { "at": "2026-12-05T00:40:07.000Z", "ok": true },
+  "build": { "started": "2026-12-05T00:40:06.500Z", "at": "2026-12-05T00:40:07.000Z", "ok": true },
   "session": "0b7c…",
   "groups": [12360, 12371]
 }
@@ -253,6 +254,10 @@ Wait for startup with:
 ```sh
 until start-dev status > /dev/null; do sleep 1; done
 ```
+
+`build` describes the latest build: the initial `buildCommand` run, then, under
+`--watch`, each rebuild. While a build runs, `at` and `ok` are `null`; a failed
+watch build also has `error`, the first 40 lines of its message.
 
 `groups` lists the process groups of the server, browser and watcher. Each
 child gets `START_DEV_SESSION=<session>` in its environment. Chromium also gets
@@ -272,6 +277,38 @@ before Foundry's external IP lookup finishes can fail to load, which made
 
 Without `development`, the factory and manual `start-foundry` workflow remain
 unchanged. Link built system/module outputs yourself in that workflow.
+
+### Rebuilds and `start-dev reload`
+
+Under `--watch`, `start-dev` pipes the watcher's output through itself, still
+echoing it (in colour when it runs in a terminal and neither `FORCE_COLOR` nor
+`NO_COLOR` is set), and matches each line, without colour codes, against three
+JavaScript regular expressions:
+
+| `watchReady` field | Default (Vite 8) | Matches |
+| --- | --- | --- |
+| `start` | `"build started"` | A rebuild starts |
+| `ok` | `"built in"` | The rebuild succeeded |
+| `error` | `"Build failed with\|error during build"` | The rebuild failed; the lines up to the next build, or 250 ms of silence, are its message |
+
+Set only the fields that differ, e.g.
+`watchReady = { ok = "Compiled successfully"; error = "Failed to compile"; };`.
+A watcher that prints a failure without a line `error` matches leaves the build
+running, and `start-dev reload` waits until it times out.
+
+After an edit, run:
+
+```sh
+start-dev reload
+```
+
+It waits one second for the watcher to notice the edit, and then until no build
+runs (at most five minutes). If the latest build failed, it prints the error and
+exits 1 without reloading. Otherwise it reloads the Foundry tab, ignoring the
+cache, waits until the new page has loaded and, with `--join` or `autoJoin`,
+until `game.ready` is true as that user (joining again if the reload lost the
+session), and exits 0. It exits 1 if the session is still starting or runs
+without `--watch`, and 2 if no session runs.
 
 ## Work on this flake
 

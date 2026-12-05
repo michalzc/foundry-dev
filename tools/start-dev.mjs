@@ -160,6 +160,92 @@ export async function stopStaleSession(state, timeout = 5000) {
   return owned;
 }
 
+// Defaults match Vite 8's watch output: "build started...", "built in 12ms."
+// and "Build failed with 1 error:"; "error during build" is Vite's one-shot form.
+export const WATCH_PATTERNS = {
+  start: 'build started',
+  ok: 'built in',
+  error: 'Build failed with|error during build',
+};
+
+export function watchPatterns(overrides) {
+  const patterns = {};
+  for (const [name, fallback] of Object.entries(WATCH_PATTERNS)) {
+    const source = overrides?.[name] ?? fallback;
+    try { patterns[name] = new RegExp(source); }
+    catch (error) { throw new Error(`Invalid watchReady.${name} pattern: ${source}`, { cause: error }); }
+  }
+  return patterns;
+}
+
+// Strips colours, and keeps the text after the last carriage return, since
+// progress lines overwrite themselves.
+export function plainText(line) {
+  return line.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').split('\r').at(-1);
+}
+
+// Splits a stream into lines, including a final line without a newline.
+export function lineSplitter(onLine) {
+  let rest = '';
+  return {
+    write(chunk) {
+      const lines = (rest + chunk).split('\n');
+      rest = lines.pop();
+      for (const line of lines) onLine(line);
+    },
+    end() {
+      if (rest) onLine(rest);
+      rest = '';
+    },
+  };
+}
+
+const ERROR_LINES = 40;
+const ERROR_LENGTH = 4000;
+
+// Follows the watcher's output and publishes each build: { started, at: null,
+// ok: null } while it runs, then { started, at, ok, error? }. A failure is
+// published once its message has been quiet for `quiet` ms, or when the next
+// build starts, so readers see the whole message.
+export function buildTracker(patterns, publish, { quiet = 250, now = () => new Date().toISOString() } = {}) {
+  let build;
+  let errorLines;
+  let timer;
+  function finishError() {
+    clearTimeout(timer);
+    timer = undefined;
+    if (!errorLines) return;
+    const error = errorLines.join('\n').trim().slice(0, ERROR_LENGTH);
+    errorLines = undefined;
+    build = { started: build?.started ?? now(), at: now(), ok: false, error };
+    publish(build);
+  }
+  function collect(text) {
+    if (errorLines.length < ERROR_LINES) errorLines.push(text);
+    clearTimeout(timer);
+    timer = setTimeout(finishError, quiet);
+  }
+  return {
+    line(line) {
+      const text = plainText(line);
+      if (patterns.start.test(text)) {
+        finishError();
+        build = { started: now(), at: null, ok: null };
+        publish(build);
+      } else if (errorLines) {
+        collect(text);
+      } else if (patterns.error.test(text)) {
+        errorLines = [];
+        collect(text);
+      } else if (patterns.ok.test(text)) {
+        build = { started: build?.started ?? now(), at: now(), ok: true };
+        publish(build);
+      }
+    },
+    close: finishError,
+  };
+}
+
 async function freePort(number) {
   const server = net.createServer();
   await new Promise((accept, reject) => {
@@ -302,9 +388,9 @@ function retryable(error) {
   return /Execution context was destroyed|Cannot find context|Foundry tab not found/.test(error.message);
 }
 
-export async function joinBrowserWorld(debugPort, base, user, waitFor) {
-  console.log(`Joining the development world as ${user}.`);
-  const expression = `(${joinWorld.toString()})(${JSON.stringify(user)}, window, typeof game === 'undefined' ? undefined : game)`;
+// Evaluates the expression in the Foundry tab until it returns { state: 'ready' },
+// treating a navigation in progress as not ready yet.
+async function evaluateUntilReady(debugPort, base, expression, waitFor, timeout) {
   await waitFor(async () => {
     let result;
     try {
@@ -317,7 +403,79 @@ export async function joinBrowserWorld(debugPort, base, user, waitFor) {
       throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
     }
     return result.result?.value?.state === 'ready';
-  }, 120000);
+  }, timeout);
+}
+
+function joinExpression(user) {
+  return `(${joinWorld.toString()})(${JSON.stringify(user)}, window, typeof game === 'undefined' ? undefined : game)`;
+}
+
+export async function joinBrowserWorld(debugPort, base, user, waitFor) {
+  console.log(`Joining the development world as ${user}.`);
+  await evaluateUntilReady(debugPort, base, joinExpression(user), waitFor, 120000);
+}
+
+// The old page keeps this marker until the reload replaces it, so the wait never
+// mistakes the old page for the reloaded one.
+const RELOAD_MARKER = 'startDevReloading';
+
+export async function reloadBrowser(debugPort, base, user, waitFor) {
+  await browserCall(debugPort, base, 'Runtime.evaluate', { expression: `window.${RELOAD_MARKER} = true`, returnByValue: true });
+  await browserCall(debugPort, base, 'Page.reload', { ignoreCache: true });
+  await evaluateUntilReady(debugPort, base,
+    `({ state: window.${RELOAD_MARKER} || document.readyState !== 'complete' ? 'loading' : 'ready' })`, waitFor, 120000);
+  // Waits for game.ready, and joins again if the reload lost the session.
+  if (user) await evaluateUntilReady(debugPort, base, joinExpression(user), waitFor, 120000);
+}
+
+export async function poll(check, timeout, message, interval = 100) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    if (await check()) return;
+    if (Date.now() >= deadline) throw new Error(message);
+    await delay(interval);
+  }
+}
+
+// Waits until no build runs and `settle` ms have passed since `since`, which
+// gives the watcher time to notice an edit made just before. Returns the latest
+// build. A build in progress is waited for even if it started before `since`.
+export async function waitForBuild(read, since, { settle = 1000, timeout = 300000, interval = 100 } = {}) {
+  let build;
+  await poll(async () => {
+    const state = await read();
+    if (!live(state)) throw new Error('start-dev is not running.');
+    build = state.build;
+    return build?.ok !== null && Date.now() - since >= settle;
+  }, timeout, 'Timed out waiting for the watcher to finish the build.', interval);
+  return build;
+}
+
+// Exit codes: 0 reloaded, 1 the build or the reload failed, 2 not running.
+export async function reloadSession(file, options = {}) {
+  const since = Date.now();
+  const state = await readState(file);
+  if (!live(state)) {
+    console.error(state ? `Stale state file: process ${state.pid} is not running.` : `start-dev is not running: ${file} does not exist.`);
+    return 2;
+  }
+  if (state.ready !== true) {
+    console.error('start-dev is still starting. Wait for start-dev status first.');
+    return 1;
+  }
+  if (!state.watch) {
+    console.error('start-dev runs without --watch, so nothing rebuilds after an edit.');
+    return 1;
+  }
+  const build = await waitForBuild(() => readState(file), since, options);
+  if (build && !build.ok) {
+    console.error(`Build failed; not reloading.\n${build.error ?? ''}`.trimEnd());
+    return 1;
+  }
+  await reloadBrowser(state.debugPort, state.base, state.joined,
+    (check, timeout) => poll(check, timeout, 'Timed out waiting for the Foundry tab to reload.', 250));
+  console.log(`Reloaded ${state.base}${build?.at ? ` after the build finished at ${build.at}` : ''}.`);
+  return 0;
 }
 
 export async function enableBrowserModule(debugPort, base, config, waitFor, joined = false) {
@@ -354,12 +512,16 @@ export async function enableBrowserModule(debugPort, base, config, waitFor, join
 
 export async function main(config, args = process.argv.slice(3)) {
   if (args.includes('--help')) {
-    console.log('Usage: start-dev [--watch] [--join[=<user>]]\n       start-dev status\nEnvironment: CHROMIUM_BIN, CHROMIUM_DEBUG_PORT, FOUNDRY_WORLD, FOUNDRY_PORT, FOUNDRY_DATA_PATH\nOptional setup credentials: FOUNDRY_ADMIN_USERNAME, FOUNDRY_ADMIN_PASSWORD');
+    console.log('Usage: start-dev [--watch] [--join[=<user>]]\n       start-dev status\n       start-dev reload\nEnvironment: CHROMIUM_BIN, CHROMIUM_DEBUG_PORT, FOUNDRY_WORLD, FOUNDRY_PORT, FOUNDRY_DATA_PATH\nOptional setup credentials: FOUNDRY_ADMIN_USERNAME, FOUNDRY_ADMIN_PASSWORD');
     return;
   }
   if (args[0] === 'status') {
     if (args.length > 1) throw new Error('Unknown argument. Use --help.');
     return reportStatus(stateFile(await repositoryRoot(config.git), config.browserProfile));
+  }
+  if (args[0] === 'reload') {
+    if (args.length > 1) throw new Error('Unknown argument. Use --help.');
+    return reloadSession(stateFile(await repositoryRoot(config.git), config.browserProfile));
   }
   if (args.some(arg => arg !== '--watch' && arg !== '--join' && !arg.startsWith('--join='))) {
     throw new Error('Unknown argument. Use --help.');
@@ -369,6 +531,7 @@ export async function main(config, args = process.argv.slice(3)) {
     : joinArgument ? config.autoJoin || 'Gamemaster' : config.autoJoin;
   if (joinUser === '') throw new Error('--join requires a user name.');
   const major = generation(config.foundryVersion);
+  const patterns = watchPatterns(config.watchReady);
   const ROOT = await repositoryRoot(config.git);
   const env = process.env;
   const chromium = await executable(env.CHROMIUM_BIN ? [env.CHROMIUM_BIN] : ['chromium', 'chromium-browser']);
@@ -397,8 +560,8 @@ export async function main(config, args = process.argv.slice(3)) {
   const childEnv = { ...env, FOUNDRY_DATA_PATH: dataPath, FOUNDRY_PORT: String(foundryPort), [SESSION_VARIABLE]: session };
   delete childEnv.FOUNDRY_ADMIN_PASSWORD;
   delete childEnv.FOUNDRY_ADMIN_USERNAME;
-  function start(command, args, extraEnv = {}, required = true) {
-    const child = spawn(command, args, { cwd: ROOT, env: { ...childEnv, ...extraEnv }, stdio: 'inherit', detached: true });
+  function start(command, args, extraEnv = {}, required = true, stdio = 'inherit') {
+    const child = spawn(command, args, { cwd: ROOT, env: { ...childEnv, ...extraEnv }, stdio, detached: true });
     children.add(child);
     child.on('spawn', () => {
       groups.add(child.pid);
@@ -459,12 +622,14 @@ export async function main(config, args = process.argv.slice(3)) {
       throw new Error(`World ${world} does not match the configured development world.`);
     }
     // Build before Foundry opens any compendium databases.
+    const started = new Date().toISOString();
+    await updateState({ build: { started, at: null, ok: null } });
     const build = start(await executable([config.buildCommand[0]]), config.buildCommand.slice(1), {}, false);
     const buildCode = await new Promise((accept, reject) => {
       build.once('exit', accept);
       build.once('error', reject);
     });
-    await updateState({ build: { at: new Date().toISOString(), ok: buildCode === 0 } });
+    await updateState({ build: { started, at: new Date().toISOString(), ok: buildCode === 0 } });
     if (buildCode !== 0 || stopping) throw new Error('Build failed or was cancelled.');
     await linkPackage(dataPath, resolve(ROOT, config.outputDirectory), config.packageType, config.packageId);
     await mkdir(profile, { recursive: true });
@@ -539,7 +704,19 @@ export async function main(config, args = process.argv.slice(3)) {
     if (config.packageType === 'module') await enableBrowserModule(debugPort, base, {
       worldId: world, worldSystem: config.worldSystem, packageId: config.packageId,
     }, (check, timeout) => waitFor(check, timeout, 'Timed out waiting for GM login and module activation.'), Boolean(joinUser));
-    if (args.includes('--watch')) start(await executable([config.watchCommand[0]]), config.watchCommand.slice(1));
+    if (args.includes('--watch')) {
+      // Piped, so each build's result reaches the state file; the output is
+      // still echoed, in colour when start-dev runs in a terminal.
+      const colour = process.stdout.isTTY && env.FORCE_COLOR === undefined && env.NO_COLOR === undefined ? { FORCE_COLOR: '1' } : {};
+      const watcher = start(await executable([config.watchCommand[0]]), config.watchCommand.slice(1), colour, true, ['inherit', 'pipe', 'pipe']);
+      const tracker = buildTracker(patterns, build => updateState({ build }).catch(error => { failure = error; }));
+      for (const [stream, output] of [[watcher.stdout, process.stdout], [watcher.stderr, process.stderr]]) {
+        const lines = lineSplitter(tracker.line);
+        stream.setEncoding('utf8');
+        stream.on('data', chunk => { output.write(chunk); lines.write(chunk); });
+        stream.on('end', () => { lines.end(); tracker.close(); });
+      }
+    }
     await updateState({ ready: true, joined: joinUser || null });
     console.log(`World ready: ${base}/${joinUser ? `game (joined as ${joinUser})` : 'join'}\nMCP browser endpoint: http://127.0.0.1:${debugPort}\nPress Ctrl+C to stop.`);
     while (!stopping) {

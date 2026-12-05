@@ -75,6 +75,7 @@ let
       browserProfile ? ".dev/chromium",
       debugPort ? 9222,
       autoJoin ? null,
+      watchReady ? { },
     }:
     let
       slug = value: builtins.isString value && builtins.match "[a-z0-9]+(-[a-z0-9]+)*" value != null;
@@ -85,6 +86,18 @@ let
         && builtins.all builtins.isString value
         && builtins.head value != "";
       nonempty = value: builtins.isString value && value != "";
+      patterns =
+        value:
+        builtins.isAttrs value
+        && builtins.all (
+          name:
+          builtins.elem name [
+            "start"
+            "ok"
+            "error"
+          ]
+          && nonempty value.${name}
+        ) (builtins.attrNames value);
     in
     assert pkgs.lib.assertMsg (builtins.elem packageType [
       "system"
@@ -104,6 +117,8 @@ let
     assert pkgs.lib.assertMsg (
       autoJoin == null || nonempty autoJoin
     ) "development.autoJoin must be null or a nonempty user name";
+    assert pkgs.lib.assertMsg (patterns watchReady)
+      "development.watchReady may only set start, ok and error, as nonempty regular expressions";
     assert pkgs.lib.assertMsg (port >= 1024) "start-dev requires a Foundry port of at least 1024";
     {
       inherit
@@ -118,6 +133,7 @@ let
         browserProfile
         debugPort
         autoJoin
+        watchReady
         port
         ;
       foundryVersion = foundry.version;

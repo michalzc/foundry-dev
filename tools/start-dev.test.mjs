@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { activateModule, createWorldRequest, enableBrowserModule, executable, foundryClient, joinBrowserWorld, joinWorld, linkPackage, main, port, readState, reportStatus, SESSION_SWITCH, SESSION_VARIABLE, stateFile, stopStaleSession, writeState } from './start-dev.mjs';
+import { activateModule, buildTracker, createWorldRequest, enableBrowserModule, executable, foundryClient, joinBrowserWorld, joinWorld, lineSplitter, linkPackage, main, plainText, port, readState, reloadBrowser, reloadSession, reportStatus, SESSION_SWITCH, SESSION_VARIABLE, stateFile, stopStaleSession, waitForBuild, watchPatterns, writeState } from './start-dev.mjs';
 
 async function temporary(t) {
   const root = await mkdtemp(join(tmpdir(), 'foundry dev launcher '));
@@ -95,8 +95,22 @@ for (const [packageType, foundryVersion] of [['system', '14.368'], ['module', '1
   await command(join(root, 'bin', 'npm'), `
 const fs = require('node:fs');
 fs.appendFileSync('events', process.argv.slice(2).join(' ') + '\\n');
-if (process.argv[2] === 'watch') setInterval(() => {}, 1000);
-else fs.mkdirSync('output with spaces', { recursive: true });
+if (process.argv[2] === 'watch') {
+  // Rebuilds whenever the file "edit" changes; a build of "broken" fails.
+  const read = () => fs.existsSync('edit') ? fs.readFileSync('edit', 'utf8') : '';
+  let last = read();
+  const rebuild = () => {
+    const text = read();
+    console.log('\\nbuild started...');
+    setTimeout(() => {
+      if (text.includes('broken')) return console.error('Build failed with 1 error:\\n\\n\\x1b[31m[PARSE_ERROR] \\x1b[0mUnexpected token');
+      fs.appendFileSync('events', 'built ' + text + '\\n');
+      console.log('built in 300ms.');
+    }, 300);
+  };
+  rebuild();
+  setInterval(() => { const text = read(); if (text !== last) { last = text; rebuild(); } }, 50);
+} else fs.mkdirSync('output with spaces', { recursive: true });
 `);
   await command(join(root, 'bin', 'start-foundry'), `
 const http = require('node:http');
@@ -142,8 +156,21 @@ const server = http.createServer((req,res) => {
 server.on('upgrade', (req,socket) => {
   const key = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
   socket.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: ' + key + '\\r\\n\\r\\n');
-  socket.once('data', () => {
-    fs.appendFileSync('events', 'navigate\\n');
+  let buffered = Buffer.alloc(0);
+  let answered = false;
+  socket.on('data', data => {
+    if (answered) return;
+    buffered = Buffer.concat([buffered, data]);
+    if (buffered.length < 4) return;
+    let length = buffered[1] & 127;
+    let offset = 2;
+    if (length === 126) { length = buffered.readUInt16BE(2); offset = 4; }
+    if (buffered.length < offset + 4 + length) return;
+    const mask = buffered.subarray(offset, offset + 4);
+    const request = Buffer.from(buffered.subarray(offset + 4, offset + 4 + length));
+    for (let i = 0; i < request.length; i++) request[i] ^= mask[i % 4];
+    answered = true;
+    fs.appendFileSync('events', 'cdp ' + JSON.parse(request).method + '\\n');
     const body = Buffer.from(JSON.stringify({id:1,result:{frameId:'1',result:{value:{state:'ready',active:true}}}}));
     socket.end(Buffer.concat([Buffer.from([129,body.length]),body]));
   });
@@ -176,7 +203,8 @@ server.listen(port, '127.0.0.1');
     assert.equal(state.world, 'example-world');
     assert.equal(state.watch, run === 0);
     assert.equal(state.joined, run === 0 ? 'Gamemaster' : null);
-    assert.equal(state.build.ok, true);
+    // Under --watch, the watcher's first build may still be running.
+    assert.ok(state.build.ok === true || (run === 0 && state.build.ok === null), JSON.stringify(state.build));
     assert.match(state.base, /^http:\/\/127\.0\.0\.1:\d+$/);
     assert.equal(typeof state.debugPort, 'number');
     if (run === 0) {
@@ -187,6 +215,31 @@ server.listen(port, '127.0.0.1');
           FOUNDRY_PORT: String(await unusedPort()), CHROMIUM_DEBUG_PORT: String(await unusedPort()) } });
       assert.equal(second.code, 1);
       assert.match(second.stderr, new RegExp(`already running \\(pid ${child.pid}\\)`));
+      // A reload straight after an edit waits for the rebuild it triggers.
+      const reloadArgs = [join(root, 'tools', 'start-dev.mjs'), configPath, 'reload'];
+      await writeFile(join(root, 'edit'), 'first');
+      const reloaded = await runNode(reloadArgs, statusOptions);
+      assert.equal(reloaded.code, 0, reloaded.stderr);
+      assert.match(reloaded.stdout, /Reloaded http:\/\/127\.0\.0\.1:\d+ after the build finished/);
+      const afterReload = await readFile(join(root, 'events'), 'utf8');
+      assert.ok(afterReload.indexOf('built first') >= 0, afterReload);
+      assert.ok(afterReload.indexOf('built first') < afterReload.indexOf('cdp Page.reload'), afterReload);
+      const built = await readState(join(root, '.dev', 'start-dev.json'));
+      assert.equal(built.build.ok, true);
+      assert.ok(Date.parse(built.build.at) >= Date.parse(built.build.started));
+      // A failed rebuild is reported, and the tab is not reloaded.
+      await writeFile(join(root, 'edit'), 'broken');
+      const failedReload = await runNode(reloadArgs, statusOptions);
+      assert.equal(failedReload.code, 1);
+      assert.match(failedReload.stderr, /Build failed; not reloading\.\nBuild failed with 1 error:\n\n\[PARSE_ERROR\] Unexpected token/);
+      const events = await readFile(join(root, 'events'), 'utf8');
+      assert.equal(events.split('cdp Page.reload').length - 1, 1);
+      assert.match(output, /\[PARSE_ERROR\]/);
+      assert.equal((await readState(join(root, '.dev', 'start-dev.json'))).build.ok, false);
+    } else {
+      const unwatched = await runNode([join(root, 'tools', 'start-dev.mjs'), configPath, 'reload'], statusOptions);
+      assert.equal(unwatched.code, 1);
+      assert.match(unwatched.stderr, /without --watch/);
     }
     child.kill('SIGTERM');
     assert.equal(await exited, 0, output);
@@ -241,8 +294,9 @@ server.listen(port, '127.0.0.1');
   const events = await readFile(join(root, 'events'), 'utf8');
   assert.equal(events.split('createWorld').length - 1, 1);
   assert.equal(events.split('launchWorld').length - 1, 1);
-  // One Page.navigate per run, one module evaluation per run, and one join evaluation.
-  assert.equal(events.split('navigate').length - 1, packageType === 'module' ? 9 : 5);
+  // One Page.navigate per run, one module evaluation per run, one join
+  // evaluation, and one reload: marker, Page.reload, page and game checks.
+  assert.equal(events.split('cdp ').length - 1, packageType === 'module' ? 13 : 9);
   for (const match of events.matchAll(/(?:foundry|chromium):(\d+)/g)) {
     assert.throws(() => process.kill(Number(match[1]), 0), { code: 'ESRCH' });
   }
@@ -337,6 +391,7 @@ async function cdpFixture(t, game, transientTab = false, evaluate) {
   const { runInNewContext } = await import('node:vm');
   const sockets = new Set();
   const methods = [];
+  const requests = [];
   let evaluations = 0;
   const base = 'http://127.0.0.1:32000';
   let lists = 0;
@@ -366,8 +421,9 @@ async function cdpFixture(t, game, transientTab = false, evaluate) {
       for (let i = 0; i < body.length; i++) body[i] ^= mask[i % 4];
       const request = JSON.parse(body);
       methods.push(request.method);
+      requests.push(request);
       let result = {};
-      if (request.method === 'Page.reload') {
+      if (request.method === 'Page.reload' && game) {
         for (const module of game.modules.values()) module.active = game.settings.get()[module.id] === true;
       }
       if (request.method === 'Runtime.evaluate' && evaluate) {
@@ -398,7 +454,7 @@ async function cdpFixture(t, game, transientTab = false, evaluate) {
     for (const socket of sockets) socket.destroy();
     await new Promise(resolve => server.close(resolve));
   });
-  return { debugPort: server.address().port, base, methods };
+  return { debugPort: server.address().port, base, methods, requests };
 }
 
 async function boundedWait(check) {
@@ -593,4 +649,112 @@ test('automatic setup rejects unsupported Foundry generations before starting pr
 test('world creation uses the generation-specific setup route', () => {
   assert.deepEqual(createWorldRequest(13, 'w', 'W', 's'), ['/setup', { action: 'createWorld', id: 'w', title: 'W', system: 's' }]);
   assert.deepEqual(createWorldRequest(14, 'w', 'W', 's'), ['/create', { action: 'createWorld', id: 'w', title: 'W', system: 's', launch: false }]);
+});
+
+test('watch patterns default to Vite and reject invalid overrides', () => {
+  const vite = watchPatterns(undefined);
+  assert.ok(vite.start.test('build started...'));
+  assert.ok(vite.ok.test('built in 12ms.'));
+  assert.ok(vite.error.test('Build failed with 1 error:'));
+  assert.ok(vite.error.test('error during build:'));
+  const custom = watchPatterns({ ok: '^done$' });
+  assert.ok(custom.ok.test('done'));
+  assert.ok(custom.start.test('build started...'));
+  assert.throws(() => watchPatterns({ error: '(' }), /Invalid watchReady\.error pattern/);
+});
+
+test('output lines are split across chunks and stripped of colours and progress', () => {
+  const lines = [];
+  const splitter = lineSplitter(line => lines.push(line));
+  splitter.write('first\nsec');
+  splitter.write('ond\nthird');
+  splitter.end();
+  assert.deepEqual(lines, ['first', 'second', 'third']);
+  assert.equal(plainText('\x1b[2K\rtransforming...\x1b[32m✓\x1b[39m 2 modules'), 'transforming...✓ 2 modules');
+});
+
+test('build tracker publishes running, finished and failed builds with the whole error', async () => {
+  const published = [];
+  let tick = 0;
+  const tracker = buildTracker(watchPatterns(), build => published.push(build), { quiet: 20, now: () => `t${++tick}` });
+  tracker.line('watching for file changes...');
+  tracker.line('\x1b[36mbuild started...\x1b[39m');
+  tracker.line('built in 5ms.');
+  assert.deepEqual(published, [{ started: 't1', at: null, ok: null }, { started: 't1', at: 't2', ok: true }]);
+  tracker.line('build started...');
+  tracker.line('Build failed with 1 error:');
+  tracker.line('');
+  tracker.line('\x1b[31m[PARSE_ERROR] \x1b[0mUnexpected token');
+  assert.equal(published.length, 3);
+  await delay(60);
+  assert.deepEqual(published.at(-1), { started: 't3', at: 't4', ok: false, error: 'Build failed with 1 error:\n\n[PARSE_ERROR] Unexpected token' });
+  // The next build publishes a pending failure at once.
+  tracker.line('build started...');
+  tracker.line('error during build:');
+  tracker.line('build started...');
+  assert.deepEqual(published.slice(-3).map(build => build.ok), [null, false, null]);
+  assert.equal(published.at(-2).error, 'error during build:');
+  tracker.close();
+});
+
+test('build wait covers a build started just after the call and one already running', async t => {
+  const root = await temporary(t);
+  const file = stateFile(root, '.dev/chromium');
+  const options = { settle: 150, timeout: 2000, interval: 10 };
+  const since = Date.now();
+  await writeState(file, { pid: process.pid, build: { started: 'old', at: 'old', ok: true } });
+  setTimeout(() => writeState(file, { pid: process.pid, build: { started: 'new', at: null, ok: null } }), 50);
+  setTimeout(() => writeState(file, { pid: process.pid, build: { started: 'new', at: 'done', ok: true } }), 300);
+  assert.deepEqual(await waitForBuild(() => readState(file), since, options), { started: 'new', at: 'done', ok: true });
+  assert.ok(Date.now() - since >= 300);
+  // With no edit, the latest build is returned once the settle time has passed.
+  const quiet = Date.now();
+  assert.equal((await waitForBuild(() => readState(file), quiet, options)).at, 'done');
+  assert.ok(Date.now() - quiet >= 150);
+  await writeState(file, { pid: process.pid, build: { started: 'stuck', at: null, ok: null } });
+  await assert.rejects(waitForBuild(() => readState(file), Date.now(), { ...options, timeout: 100 }), /Timed out waiting for the watcher/);
+});
+
+test('reload refuses stopped, starting, unwatched sessions and failed builds', async t => {
+  const root = await temporary(t);
+  const file = stateFile(root, '.dev/chromium');
+  const logged = [];
+  t.mock.method(console, 'error', message => logged.push(message));
+  assert.equal(await reloadSession(file), 2);
+  assert.match(logged.at(-1), /not running/);
+  await writeState(file, { pid: process.pid, ready: false, watch: true });
+  assert.equal(await reloadSession(file), 1);
+  assert.match(logged.at(-1), /still starting/);
+  await writeState(file, { pid: process.pid, ready: true, watch: false });
+  assert.equal(await reloadSession(file), 1);
+  assert.match(logged.at(-1), /without --watch/);
+  await writeState(file, { pid: process.pid, ready: true, watch: true, debugPort: 1, base: 'http://127.0.0.1:1',
+    build: { started: 'a', at: 'b', ok: false, error: '[PARSE_ERROR] Unexpected token' } });
+  assert.equal(await reloadSession(file, { settle: 0, interval: 10 }), 1);
+  assert.equal(logged.at(-1), 'Build failed; not reloading.\n[PARSE_ERROR] Unexpected token');
+});
+
+test('CDP reload ignores the cache, waits for the new page, and for game.ready as the joined user', async t => {
+  const { runInNewContext } = await import('node:vm');
+  const oldPage = { document: { readyState: 'complete' }, location: { pathname: '/game' } };
+  const newPage = { document: { readyState: 'loading' }, location: { pathname: '/game' } };
+  const seen = [];
+  let fixture;
+  fixture = await cdpFixture(t, undefined, false, async expression => {
+    const reloaded = fixture.methods.includes('Page.reload');
+    const page = reloaded ? newPage : oldPage;
+    const pageChecks = seen.filter(entry => entry === 'page').length;
+    if (reloaded && pageChecks === 1) newPage.document.readyState = 'complete';
+    const game = { ready: seen.includes('game:false'), user: { name: 'Gamemaster' } };
+    if (reloaded) seen.push(expression.includes('readyState') ? 'page' : `game:${game.ready}`);
+    return { result: { value: runInNewContext(expression, { window: page, document: page.document, game }) } };
+  });
+  let checks = 0;
+  await reloadBrowser(fixture.debugPort, fixture.base, 'Gamemaster', async check => {
+    while (!(await check())) if (++checks > 20) throw new Error('Timed out');
+  });
+  assert.deepEqual(fixture.methods.slice(0, 2), ['Runtime.evaluate', 'Page.reload']);
+  assert.equal(oldPage.startDevReloading, true);
+  assert.deepEqual(seen, ['page', 'page', 'game:false', 'game:true']);
+  assert.deepEqual(fixture.requests.find(request => request.method === 'Page.reload').params, { ignoreCache: true });
 });
