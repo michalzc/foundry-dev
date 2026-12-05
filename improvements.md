@@ -37,6 +37,20 @@ Write it atomically (temporary file, then rename). Delete it on a clean exit. Tr
 
 **Done when** an agent can wait for startup with `until start-dev status >/dev/null; do sleep 1; done`, and `status` reports a stale file after a `kill -9`.
 
+**Status.** Done. Verified (2026-12-05) from Mythras NG against rev `01758fb`:
+- With no session running, `status` says the file does not exist and exits 2.
+- The `until start-dev status` loop got exit 1 while starting, then exit 0 when `World ready:` was printed. The file had every field above, with `joined` set to `"Gamemaster"` and `build.ok` set to true.
+- A second `start-dev` is refused with "start-dev is already running (pid …)" and exits 1.
+- After a `kill -9`, `status` prints the file, then "Stale state file: process … is not running.", and exits 2. A new `start-dev` replaces the stale file and reaches ready.
+- After SIGINT the file is deleted, and no temporary files are left in `.dev/`.
+
+Problems found during the check, outside this task:
+- **`--join` can time out when Foundry's IP lookup fails** (task 1). On one start the server logged `TypeError: Cannot read properties of null (reading 'local') at Express.getInvitationLinks`, then "IP discovery service request failed: socket hang up". The client could not build `ReleaseData`, `game.ready` never became true, and `start-dev --join` failed with "Timed out joining as Gamemaster". The next three starts worked, so it is intermittent. Turning off IP discovery for the dev server, or retrying the join, would avoid it.
+  *Fixed:* in Foundry 14, `getInvitationLinks` reads `addresses`, which stays `null` until the IP lookup finishes, so a client that joins earlier fails to load. `start-dev` now starts Foundry with `--noipdiscovery` (a non-persisted command-line option). Checked that Foundry 14.370 accepts it; not yet checked against a real join, or on Foundry 13.
+- **`kill -9` leaves Foundry and Chromium running**, on ports 31000 and 9222. The state file is correctly marked stale, but the next `start-dev` is blocked by the busy ports, and the processes have to be killed by hand. `start-dev` could kill a stale session's child processes when it starts, if the state file recorded their pids, or it could run them in a process group.
+  *Fixed:* the state file now records `session` and `groups`, and every child gets `START_DEV_SESSION=<session>`. The next `start-dev` stops leftover groups whose leader still has that token (SIGTERM, then SIGKILL), then starts normally. Covered by tests with fake processes; not yet checked in a real project.
+- **The UPnP error line is still logged on every start** (task 4).
+
 ## 3. Report when a watch rebuild has finished
 
 **Problem.** Under `--watch`, after an edit the agent has to guess when the rebuild is done before it reloads the tab. The only signal is the bundler's `built in` line somewhere in a long log. A reload that comes too early tests the old bundle.

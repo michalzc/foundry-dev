@@ -1,7 +1,8 @@
 import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { access, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { constants, existsSync } from 'node:fs';
 import net from 'node:net';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -99,6 +100,51 @@ export async function reportStatus(file) {
     return 2;
   }
   return state.ready === true ? 0 : 1;
+}
+
+// Children inherit this variable; it identifies their process groups after a
+// SIGKILL of start-dev, so a recycled pid is never signalled.
+export const SESSION_VARIABLE = 'START_DEV_SESSION';
+
+async function processEnvironment(pid) {
+  try {
+    if (existsSync('/proc/self/environ')) return (await readFile(`/proc/${pid}/environ`, 'latin1')).split('\0');
+    const { stdout } = await runFile('ps', ['eww', '-o', 'command=', '-p', String(pid)]);
+    return stdout.split(/\s+/);
+  } catch {
+    return undefined;
+  }
+}
+
+function groupRunning(pid) {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+
+// Stops the process groups a killed session left behind. Only groups whose
+// leader still carries that session's token are signalled.
+export async function stopStaleSession(state, timeout = 5000) {
+  if (typeof state?.session !== 'string' || !state.session || !Array.isArray(state.groups)) return [];
+  const marker = `${SESSION_VARIABLE}=${state.session}`;
+  const owned = [];
+  for (const pid of state.groups) {
+    if (Number.isInteger(pid) && pid > 1 && (await processEnvironment(pid))?.includes(marker)) owned.push(pid);
+  }
+  const signal = name => {
+    for (const pid of owned) {
+      try { process.kill(-pid, name); } catch { /* Already gone. */ }
+    }
+  };
+  signal('SIGTERM');
+  const deadline = Date.now() + timeout;
+  while (owned.some(groupRunning) && Date.now() < deadline) await delay(100);
+  signal('SIGKILL');
+  while (owned.some(groupRunning) && Date.now() < deadline + 2000) await delay(50);
+  return owned;
 }
 
 async function freePort(number) {
@@ -326,19 +372,25 @@ export async function main(config, args = process.argv.slice(3)) {
   const statePath = stateFile(ROOT, config.browserProfile);
   const previous = await readState(statePath);
   if (live(previous)) throw new Error(`start-dev is already running (pid ${previous.pid}). See start-dev status.`);
+  const leftover = await stopStaleSession(previous);
+  if (leftover.length) console.log(`Stopped ${leftover.length} process group(s) left by start-dev (pid ${previous.pid}).`);
   await freePort(foundryPort);
   await freePort(debugPort);
   const children = new Set();
   const groups = new Set();
   let stopping = false;
   let failure;
-  const childEnv = { ...env, FOUNDRY_DATA_PATH: dataPath, FOUNDRY_PORT: String(foundryPort) };
+  const session = randomUUID();
+  const childEnv = { ...env, FOUNDRY_DATA_PATH: dataPath, FOUNDRY_PORT: String(foundryPort), [SESSION_VARIABLE]: session };
   delete childEnv.FOUNDRY_ADMIN_PASSWORD;
   delete childEnv.FOUNDRY_ADMIN_USERNAME;
   function start(command, args, extraEnv = {}, required = true) {
     const child = spawn(command, args, { cwd: ROOT, env: { ...childEnv, ...extraEnv }, stdio: 'inherit', detached: true });
     children.add(child);
-    child.on('spawn', () => groups.add(child.pid));
+    child.on('spawn', () => {
+      groups.add(child.pid);
+      updateState({ groups: [...groups] }).catch(error => { failure = error; });
+    });
     child.on('error', error => { failure = error; children.delete(child); });
     child.on('exit', (code, signal) => {
       children.delete(child);
@@ -361,13 +413,18 @@ export async function main(config, args = process.argv.slice(3)) {
   process.on('SIGTERM', stop);
   const state = {
     pid: process.pid, base, debugPort, world, watch: args.includes('--watch'),
-    ready: false, joined: null, build: null,
+    ready: false, joined: null, build: null, session, groups: [],
   };
   let ownsState = false;
-  async function updateState(changes) {
+  let finished = false;
+  let writing = Promise.resolve();
+  // Serialized, so concurrent updates never share the temporary file.
+  function updateState(changes) {
     Object.assign(state, changes);
-    await writeState(statePath, state);
+    if (finished) return writing;
     ownsState = true;
+    writing = writing.catch(() => {}).then(() => writeState(statePath, state));
+    return writing;
   }
   async function waitFor(check, timeout = 120000, timeoutMessage = 'Timed out waiting for startup. See the logs above.') {
     const deadline = Date.now() + timeout;
@@ -400,7 +457,9 @@ export async function main(config, args = process.argv.slice(3)) {
     await mkdir(profile, { recursive: true });
     // A missing requested world leaves Foundry in setup. Always override a
     // persisted default world: an empty --world value does not clear it in v14.
-    start(launcher, [`--world=${world}`], {
+    // Without IP discovery, clients that join before the external IP lookup
+    // finishes no longer fail to load (Foundry 14 getInvitationLinks).
+    start(launcher, [`--world=${world}`, '--noipdiscovery'], {
       FOUNDRY_WORLD: world,
     });
     await waitFor(async () => {
@@ -481,6 +540,8 @@ export async function main(config, args = process.argv.slice(3)) {
     signalChildren('SIGKILL');
     process.removeListener('SIGINT', stop);
     process.removeListener('SIGTERM', stop);
+    finished = true;
+    await writing.catch(() => {});
     if (ownsState) await rm(statePath, { force: true });
   }
 }

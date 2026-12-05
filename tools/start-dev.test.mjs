@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { activateModule, createWorldRequest, enableBrowserModule, executable, foundryClient, joinBrowserWorld, joinWorld, linkPackage, main, port, readState, reportStatus, stateFile, writeState } from './start-dev.mjs';
+import { activateModule, createWorldRequest, enableBrowserModule, executable, foundryClient, joinBrowserWorld, joinWorld, linkPackage, main, port, readState, reportStatus, SESSION_VARIABLE, stateFile, stopStaleSession, writeState } from './start-dev.mjs';
 
 async function temporary(t) {
   const root = await mkdtemp(join(tmpdir(), 'foundry dev launcher '));
@@ -105,6 +105,7 @@ const path = require('node:path');
 const manifest = path.join(process.env.FOUNDRY_DATA_PATH, 'Data/worlds/example-world/world.json');
 let active = Boolean(process.env.FOUNDRY_WORLD) && fs.existsSync(manifest);
 fs.appendFileSync('events', 'foundry:' + process.pid + '\\n');
+fs.writeFileSync('foundry-args', JSON.stringify(process.argv.slice(2)));
 const server = http.createServer(async (req, res) => {
   if (req.url === '/api/status') return res.end(JSON.stringify({active, world: 'example-world', system: 'example-system'}));
   if (req.url === '/') { res.writeHead(302, {Location: active ? '/join' : '/setup'}); return res.end(); }
@@ -194,6 +195,33 @@ server.listen(port, '127.0.0.1');
     assert.equal(stopped.code, 2);
     assert.match(stopped.stderr, /not running/);
   }
+  // After a SIGKILL the next session stops the leftover server and browser,
+  // which still hold the ports, and then starts normally.
+  const ports = { FOUNDRY_PORT: String(await unusedPort()), CHROMIUM_DEBUG_PORT: String(await unusedPort()) };
+  const sessionEnv = { ...process.env, PATH: join(root, 'bin'), CHROMIUM_BIN: '', FOUNDRY_WORLD: '', FOUNDRY_DATA_PATH: 'data', ...ports };
+  async function startSession() {
+    const child = spawn(process.execPath, [join(root, 'tools', 'start-dev.mjs'), configPath], { cwd: tmpdir(), env: sessionEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+    t.after(() => { if (child.exitCode === null) child.kill('SIGKILL'); });
+    const session = { child, output: '', exited: new Promise(resolve => child.once('exit', (code, signal) => resolve(code ?? signal))) };
+    child.stdout.on('data', data => { session.output += data; });
+    child.stderr.on('data', data => { session.output += data; });
+    const deadline = Date.now() + 10000;
+    while (!session.output.includes('World ready:') && child.exitCode === null && Date.now() < deadline) await delay(50);
+    assert.match(session.output, /World ready:/);
+    return session;
+  }
+  const killed = await startSession();
+  const leftover = (await readState(join(root, '.dev', 'start-dev.json'))).groups;
+  // The finished build is no longer recorded: only the server and the browser.
+  assert.equal(leftover.length, 2);
+  t.after(() => { for (const pid of leftover) try { process.kill(-pid, 'SIGKILL'); } catch { /* Already stopped. */ } });
+  killed.child.kill('SIGKILL');
+  assert.equal(await killed.exited, 'SIGKILL');
+  const restarted = await startSession();
+  assert.match(restarted.output, new RegExp(`Stopped 2 process group\\(s\\) left by start-dev \\(pid ${killed.child.pid}\\)`));
+  restarted.child.kill('SIGTERM');
+  assert.equal(await restarted.exited, 0, restarted.output);
+  assert.ok(JSON.parse(await readFile(join(root, 'foundry-args'), 'utf8')).includes('--noipdiscovery'));
   // A browser startup failure must also shut down the already-started server.
   const brokenBrowser = join(root, 'bin', 'broken-chromium');
   await command(brokenBrowser, 'process.exit(2);');
@@ -214,7 +242,7 @@ server.listen(port, '127.0.0.1');
   assert.equal(events.split('createWorld').length - 1, 1);
   assert.equal(events.split('launchWorld').length - 1, 1);
   // One Page.navigate per run, one module evaluation per run, and one join evaluation.
-  assert.equal(events.split('navigate').length - 1, packageType === 'module' ? 5 : 3);
+  assert.equal(events.split('navigate').length - 1, packageType === 'module' ? 9 : 5);
   for (const match of events.matchAll(/(?:foundry|chromium):(\d+)/g)) {
     assert.throws(() => process.kill(Number(match[1]), 0), { code: 'ESRCH' });
   }
@@ -520,6 +548,26 @@ test('status exits 0 only when the recorded process runs and is ready, and repor
   await writeState(file, { pid: killed.pid, ready: true });
   assert.equal(await reportStatus(file), 2);
   assert.match(logged.at(-1), new RegExp(`Stale state file: process ${killed.pid}`));
+});
+
+test('stale session cleanup stops only process groups carrying the session token', async t => {
+  const idle = 'setInterval(() => {}, 1000)';
+  function group(env) {
+    const child = spawn(process.execPath, ['-e', idle], { detached: true, stdio: 'ignore', env: { ...process.env, ...env } });
+    t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* Already stopped. */ } });
+    return new Promise(resolve => child.once('spawn', () => resolve(child)));
+  }
+  const owned = await group({ [SESSION_VARIABLE]: 'stale-session' });
+  const foreign = await group({ [SESSION_VARIABLE]: 'other-session' });
+  const unmarked = await group({});
+  const ownedExit = new Promise(resolve => owned.once('exit', (code, signal) => resolve(signal)));
+  const state = { pid: 1, session: 'stale-session', groups: [owned.pid, foreign.pid, unmarked.pid, 'x', 1] };
+  assert.deepEqual(await stopStaleSession(state), [owned.pid]);
+  assert.equal(await ownedExit, 'SIGTERM');
+  assert.doesNotThrow(() => process.kill(foreign.pid, 0));
+  assert.doesNotThrow(() => process.kill(unmarked.pid, 0));
+  assert.deepEqual(await stopStaleSession({ pid: 1, groups: [foreign.pid] }), []);
+  assert.deepEqual(await stopStaleSession(undefined), []);
 });
 
 test('status rejects extra arguments', async () => {

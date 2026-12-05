@@ -238,7 +238,9 @@ deleted when the session ends:
   "watch": true,
   "ready": true,
   "joined": "Gamemaster",
-  "build": { "at": "2026-12-05T00:40:07.000Z", "ok": true }
+  "build": { "at": "2026-12-05T00:40:07.000Z", "ok": true },
+  "session": "0b7c…",
+  "groups": [12360, 12371]
 }
 ```
 
@@ -252,8 +254,19 @@ Wait for startup with:
 until start-dev status > /dev/null; do sleep 1; done
 ```
 
+`groups` lists the process groups of the server, browser and watcher. Each
+child gets `START_DEV_SESSION=<session>` in its environment.
+
 A second `start-dev` using the same browser profile is refused while the
-recorded process runs; a stale file is replaced.
+recorded process runs. If the file is stale, the next `start-dev` stops the
+recorded groups that are still running (SIGTERM, then SIGKILL after five
+seconds), then replaces the file. It only signals a group whose leader still has
+the recorded `START_DEV_SESSION` value, read from `/proc` on Linux or `ps eww`
+elsewhere, so a reused pid is never touched.
+
+`start-dev` starts Foundry with `--noipdiscovery`. Otherwise a client that joins
+before Foundry's external IP lookup finishes can fail to load, which made
+`--join` time out. Invitation links show only the local address.
 
 Without `development`, the factory and manual `start-foundry` workflow remain
 unchanged. Link built system/module outputs yourself in that workflow.
