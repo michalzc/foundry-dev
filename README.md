@@ -173,6 +173,7 @@ start-dev --join="Game Master"
 # Outside the shell:
 nix run .#start-dev
 nix run .#start-dev -- --watch
+start-dev status              # see below
 ```
 
 The generated command uses packaged Node.js and `start-foundry`. It discovers
@@ -223,6 +224,36 @@ after rebuilding. Ctrl+C or closing Chromium ends the session and stops owned
 process groups, with a five-second graceful shutdown period. Occupied server or
 debugging ports are refused. Do not run another Foundry instance using the same
 output during a build, because build commands can replace compendium databases.
+
+While it runs, `start-dev` keeps a state file next to the browser profile
+(`.dev/start-dev.json` by default), replaced atomically on every change and
+deleted when the session ends:
+
+```json
+{
+  "pid": 12345,
+  "base": "http://127.0.0.1:32000",
+  "debugPort": 9222,
+  "world": "my-system-dev",
+  "watch": true,
+  "ready": true,
+  "joined": "Gamemaster",
+  "build": { "at": "2026-12-05T00:40:07.000Z", "ok": true }
+}
+```
+
+`ready` becomes true just before `World ready:` is printed; `joined` is `null`
+without `--join`. `start-dev status` prints the file and exits 0 when the
+recorded process runs and is ready, 1 while it is still starting, and 2 when no
+session runs or the file is stale (its process died, e.g. after `kill -9`).
+Wait for startup with:
+
+```sh
+until start-dev status > /dev/null; do sleep 1; done
+```
+
+A second `start-dev` using the same browser profile is refused while the
+recorded process runs; a stale file is replaced.
 
 Without `development`, the factory and manual `start-foundry` workflow remain
 unchanged. Link built system/module outputs yourself in that workflow.

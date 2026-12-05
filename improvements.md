@@ -4,13 +4,15 @@
 
 The tasks are ordered by value. Tasks 1, 2 and 4 are small changes to `tools/start-dev.mjs` and the `start-foundry` launcher in `lib/mk-foundry-environment.nix`. Each task gets tests in `tools/start-dev.test.mjs` (or `tests/default.nix` for Nix options) and a README update.
 
-## 1. Join as GM automatically
+## 1. Join as GM automatically — done
 
 **Problem.** After `World ready:`, the agent still has to log in: find the tab, choose Gamemaster on `/join`, submit, and then run its next script twice, because the navigation destroys the execution context ("Execution context was destroyed"). Every restart repeats this.
 
 **Task.** Add a `--join` flag, or a `development.autoJoin` option naming the user (default `"Gamemaster"`). After the world launches, `start-dev` selects that user on `/join` through `browserCall`, submits the form, and waits until `game.ready` is true in the tab. Only then does it print the ready line. The dev world's users have no passwords. Reuse the navigation handling in `enableBrowserModule`: treat "Execution context was destroyed" and "Cannot find context" as not ready yet. For modules, the auto-join comes before `enableBrowserModule`, which then finds a GM already logged in.
 
 **Done when** `start-dev --join` prints `World ready:` only once `game.ready` is true in the Foundry tab as the chosen user, and a test covers the join request and the destroyed-context retry.
+
+**Status.** Done (2026-12-05): `start-dev --join[=<user>]` and `development.autoJoin`. Not yet tried against a real Foundry server; the Foundry 13 join form field names are unverified.
 
 ## 2. State file and `start-dev status`
 

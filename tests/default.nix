@@ -71,6 +71,8 @@ let
         grep 'Build failed' log
         if CHROMIUM_BIN=true start-dev --unknown > log 2>&1; then exit 1; fi
         grep 'Unknown argument' log
+        if start-dev status > log 2>&1; then exit 1; fi
+        grep 'start-dev is not running' log
         cd "$TMPDIR"
         if CHROMIUM_BIN=true start-dev > log 2>&1; then exit 1; fi
         grep 'inside the project Git checkout' log

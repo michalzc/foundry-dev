@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawn } from 'node:child_process';
-import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { activateModule, createWorldRequest, enableBrowserModule, executable, foundryClient, joinBrowserWorld, joinWorld, linkPackage, main, port } from './start-dev.mjs';
+import { activateModule, createWorldRequest, enableBrowserModule, executable, foundryClient, joinBrowserWorld, joinWorld, linkPackage, main, port, readState, reportStatus, stateFile, writeState } from './start-dev.mjs';
 
 async function temporary(t) {
   const root = await mkdtemp(join(tmpdir(), 'foundry dev launcher '));
@@ -17,6 +17,15 @@ async function temporary(t) {
 async function command(path, source) {
   await writeFile(path, `#!${process.execPath}\n${source}`);
   await chmod(path, 0o755);
+}
+
+function runNode(args, options) {
+  const child = spawn(process.execPath, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', data => { stdout += data; });
+  child.stderr.on('data', data => { stderr += data; });
+  return new Promise(resolve => child.once('close', code => resolve({ code, stdout, stderr })));
 }
 
 async function unusedPort() {
@@ -157,11 +166,33 @@ server.listen(port, '127.0.0.1');
     while (!output.includes('World ready:') && child.exitCode === null && Date.now() < deadline) await delay(50);
     assert.match(output, /World ready:/);
     assert.equal(/joined as Gamemaster/.test(output), run === 0, output);
+    const statusOptions = { cwd: tmpdir(), env: { ...process.env, PATH: join(root, 'bin') } };
+    const status = await runNode([join(root, 'tools', 'start-dev.mjs'), configPath, 'status'], statusOptions);
+    assert.equal(status.code, 0, status.stderr);
+    const state = JSON.parse(status.stdout);
+    assert.equal(state.pid, child.pid);
+    assert.equal(state.ready, true);
+    assert.equal(state.world, 'example-world');
+    assert.equal(state.watch, run === 0);
+    assert.equal(state.joined, run === 0 ? 'Gamemaster' : null);
+    assert.equal(state.build.ok, true);
+    assert.match(state.base, /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.equal(typeof state.debugPort, 'number');
     if (run === 0) {
       while (!(await readFile(join(root, 'events'), 'utf8')).includes('watch --custom') && Date.now() < deadline) await delay(20);
+      // A second session sharing the browser profile is refused before it builds.
+      const second = await runNode([join(root, 'tools', 'start-dev.mjs'), configPath], { cwd: tmpdir(),
+        env: { ...process.env, PATH: join(root, 'bin'), CHROMIUM_BIN: '', FOUNDRY_WORLD: '', FOUNDRY_DATA_PATH: 'data',
+          FOUNDRY_PORT: String(await unusedPort()), CHROMIUM_DEBUG_PORT: String(await unusedPort()) } });
+      assert.equal(second.code, 1);
+      assert.match(second.stderr, new RegExp(`already running \\(pid ${child.pid}\\)`));
     }
     child.kill('SIGTERM');
     assert.equal(await exited, 0, output);
+    assert.equal(await readState(join(root, '.dev', 'start-dev.json')), undefined);
+    const stopped = await runNode([join(root, 'tools', 'start-dev.mjs'), configPath, 'status'], statusOptions);
+    assert.equal(stopped.code, 2);
+    assert.match(stopped.stderr, /not running/);
   }
   // A browser startup failure must also shut down the already-started server.
   const brokenBrowser = join(root, 'bin', 'broken-chromium');
@@ -456,6 +487,43 @@ test('CDP join reports a wrong logged-in user', async t => {
     }
   });
   await assert.rejects(joinBrowserWorld(debugPort, base, 'Gamemaster', boundedWait), /Logged in as Player/);
+});
+
+test('state file sits next to the browser profile and is replaced atomically', async t => {
+  const root = await temporary(t);
+  const file = stateFile(root, '.dev/chromium');
+  assert.equal(file, join(root, '.dev', 'start-dev.json'));
+  assert.equal(await readState(file), undefined);
+  await writeState(file, { pid: process.pid, ready: false });
+  await writeState(file, { pid: process.pid, ready: true });
+  assert.deepEqual(await readState(file), { pid: process.pid, ready: true });
+  assert.deepEqual(await readdir(dirname(file)), ['start-dev.json']);
+});
+
+test('status exits 0 only when the recorded process runs and is ready, and reports stale files', async t => {
+  const root = await temporary(t);
+  const file = stateFile(root, '.dev/chromium');
+  const logged = [];
+  t.mock.method(console, 'log', message => logged.push(message));
+  t.mock.method(console, 'error', message => logged.push(message));
+  assert.equal(await reportStatus(file), 2);
+  assert.match(logged.at(-1), /not running/);
+  await writeState(file, { pid: process.pid, ready: false });
+  assert.equal(await reportStatus(file), 1);
+  await writeState(file, { pid: process.pid, ready: true });
+  assert.equal(await reportStatus(file), 0);
+  assert.equal(JSON.parse(logged.at(-1)).pid, process.pid);
+  const killed = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+  await new Promise(resolve => killed.once('spawn', resolve));
+  killed.kill('SIGKILL');
+  await new Promise(resolve => killed.once('exit', resolve));
+  await writeState(file, { pid: killed.pid, ready: true });
+  assert.equal(await reportStatus(file), 2);
+  assert.match(logged.at(-1), new RegExp(`Stale state file: process ${killed.pid}`));
+});
+
+test('status rejects extra arguments', async () => {
+  await assert.rejects(main({}, ['status', '--watch']), /Unknown argument/);
 });
 
 test('start-dev rejects an empty --join user before starting processes', async () => {

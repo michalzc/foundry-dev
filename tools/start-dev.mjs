@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { access, mkdir, readFile, realpath, symlink } from 'node:fs/promises';
+import { access, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import net from 'node:net';
 import { delimiter, dirname, join, resolve } from 'node:path';
@@ -51,6 +51,54 @@ export async function linkPackage(dataPath, buildPath, type, id) {
       throw new Error(`Package path does not point to this build: ${destination}`, { cause: error });
     }
   }
+}
+
+export function stateFile(root, browserProfile) {
+  return join(dirname(resolve(root, browserProfile)), 'start-dev.json');
+}
+
+export function processRunning(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+
+export async function readState(file) {
+  try { return JSON.parse(await readFile(file, 'utf8')); }
+  catch (error) {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+// Readers never see a partial file: write a temporary file, then rename it.
+export async function writeState(file, state) {
+  await mkdir(dirname(file), { recursive: true });
+  const temporary = `${file}.${process.pid}.tmp`;
+  await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`);
+  await rename(temporary, file);
+}
+
+function live(state) {
+  return Number.isInteger(state?.pid) && state.pid > 0 && processRunning(state.pid);
+}
+
+// Exit codes: 0 ready, 1 still starting, 2 not running or stale.
+export async function reportStatus(file) {
+  const state = await readState(file);
+  if (!state) {
+    console.error(`start-dev is not running: ${file} does not exist.`);
+    return 2;
+  }
+  console.log(JSON.stringify(state, null, 2));
+  if (!live(state)) {
+    console.error(`Stale state file: process ${state.pid} is not running.`);
+    return 2;
+  }
+  return state.ready === true ? 0 : 1;
 }
 
 async function freePort(number) {
@@ -247,8 +295,12 @@ export async function enableBrowserModule(debugPort, base, config, waitFor, join
 
 export async function main(config, args = process.argv.slice(3)) {
   if (args.includes('--help')) {
-    console.log('Usage: start-dev [--watch] [--join[=<user>]]\nEnvironment: CHROMIUM_BIN, CHROMIUM_DEBUG_PORT, FOUNDRY_WORLD, FOUNDRY_PORT, FOUNDRY_DATA_PATH\nOptional setup credentials: FOUNDRY_ADMIN_USERNAME, FOUNDRY_ADMIN_PASSWORD');
+    console.log('Usage: start-dev [--watch] [--join[=<user>]]\n       start-dev status\nEnvironment: CHROMIUM_BIN, CHROMIUM_DEBUG_PORT, FOUNDRY_WORLD, FOUNDRY_PORT, FOUNDRY_DATA_PATH\nOptional setup credentials: FOUNDRY_ADMIN_USERNAME, FOUNDRY_ADMIN_PASSWORD');
     return;
+  }
+  if (args[0] === 'status') {
+    if (args.length > 1) throw new Error('Unknown argument. Use --help.');
+    return reportStatus(stateFile(await repositoryRoot(config.git), config.browserProfile));
   }
   if (args.some(arg => arg !== '--watch' && arg !== '--join' && !arg.startsWith('--join='))) {
     throw new Error('Unknown argument. Use --help.');
@@ -271,6 +323,9 @@ export async function main(config, args = process.argv.slice(3)) {
   const profile = resolve(ROOT, config.browserProfile);
   const base = `http://127.0.0.1:${foundryPort}`;
   const request = foundryClient(base);
+  const statePath = stateFile(ROOT, config.browserProfile);
+  const previous = await readState(statePath);
+  if (live(previous)) throw new Error(`start-dev is already running (pid ${previous.pid}). See start-dev status.`);
   await freePort(foundryPort);
   await freePort(debugPort);
   const children = new Set();
@@ -304,6 +359,16 @@ export async function main(config, args = process.argv.slice(3)) {
   const stop = () => { stopping = true; signalChildren('SIGTERM'); };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
+  const state = {
+    pid: process.pid, base, debugPort, world, watch: args.includes('--watch'),
+    ready: false, joined: null, build: null,
+  };
+  let ownsState = false;
+  async function updateState(changes) {
+    Object.assign(state, changes);
+    await writeState(statePath, state);
+    ownsState = true;
+  }
   async function waitFor(check, timeout = 120000, timeoutMessage = 'Timed out waiting for startup. See the logs above.') {
     const deadline = Date.now() + timeout;
     while (!stopping) {
@@ -315,6 +380,7 @@ export async function main(config, args = process.argv.slice(3)) {
     throw new Error('Startup cancelled.');
   }
   try {
+    await updateState({});
     let existing;
     const manifest = join(dataPath, 'Data', 'worlds', world, 'world.json');
     try { existing = JSON.parse(await readFile(manifest, 'utf8')); }
@@ -328,6 +394,7 @@ export async function main(config, args = process.argv.slice(3)) {
       build.once('exit', accept);
       build.once('error', reject);
     });
+    await updateState({ build: { at: new Date().toISOString(), ok: buildCode === 0 } });
     if (buildCode !== 0 || stopping) throw new Error('Build failed or was cancelled.');
     await linkPackage(dataPath, resolve(ROOT, config.outputDirectory), config.packageType, config.packageId);
     await mkdir(profile, { recursive: true });
@@ -401,6 +468,7 @@ export async function main(config, args = process.argv.slice(3)) {
       worldId: world, worldSystem: config.worldSystem, packageId: config.packageId,
     }, (check, timeout) => waitFor(check, timeout, 'Timed out waiting for GM login and module activation.'), Boolean(joinUser));
     if (args.includes('--watch')) start(await executable([config.watchCommand[0]]), config.watchCommand.slice(1));
+    await updateState({ ready: true, joined: joinUser || null });
     console.log(`World ready: ${base}/${joinUser ? `game (joined as ${joinUser})` : 'join'}\nMCP browser endpoint: http://127.0.0.1:${debugPort}\nPress Ctrl+C to stop.`);
     while (!stopping) {
       if (failure) throw failure;
@@ -413,10 +481,12 @@ export async function main(config, args = process.argv.slice(3)) {
     signalChildren('SIGKILL');
     process.removeListener('SIGINT', stop);
     process.removeListener('SIGTERM', stop);
+    if (ownsState) await rm(statePath, { force: true });
   }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   readFile(process.argv[2], 'utf8').then(JSON.parse).then(config => main(config))
+    .then(code => { if (code) process.exitCode = code; })
     .catch(error => { console.error(error.message); process.exitCode = 1; });
 }
