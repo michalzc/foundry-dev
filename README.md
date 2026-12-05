@@ -156,6 +156,7 @@ development = {
 | `watchCommand` | `[ "npm" "run" "dev" ]` | Executable and arguments for `--watch` |
 | `browserProfile` | `".dev/chromium"` | Persistent profile path, relative to the Git root or absolute |
 | `debugPort` | `9222` | Chromium debugging port, 1024–65535 |
+| `autoJoin` | `null` | User to join the world as on every start, e.g. `"Gamemaster"` |
 
 IDs must be lowercase slugs. Command arrays are passed directly to the process;
 there is no shell expansion. Both development ports must be at least 1024 and
@@ -167,6 +168,8 @@ Install Chromium on the host and npm dependencies once, then run:
 ```sh
 start-dev
 start-dev --watch
+start-dev --join              # join as autoJoin, or Gamemaster
+start-dev --join="Game Master"
 # Outside the shell:
 nix run .#start-dev
 nix run .#start-dev -- --watch
@@ -202,13 +205,18 @@ Chromium. The launcher uses credentials only for its HTTP session and excludes
 them from child environments. Setup waits up to ten minutes. It assumes local
 HTTP without TLS, route prefixes, reverse proxies, or external authentication.
 
+With `--join` or `autoJoin`, the launcher selects that user on Chromium's join
+screen, submits it, and prints `World ready:` only once `game.ready` is true in
+the Foundry tab as that user. The user must exist and have no password; the
+launcher waits up to two minutes. Without it, login remains interactive.
+
 For modules, install the configured world system and required modules first.
-Join the world as GM in Chromium when prompted. The launcher waits up to ten
-minutes, validates the project module and its recursive required module
+Join the world as GM in Chromium when prompted, or use `--join` with a GM user.
+The launcher waits up to ten minutes, validates the project module and its recursive required module
 dependencies, merges their activation into `core.moduleConfiguration`, reloads
 when necessary, and verifies activation. It preserves other module settings,
 does not download dependencies, and fails on missing or incompatible packages.
-Player credentials are never configured; login remains interactive.
+Player credentials are never configured.
 
 `--watch` starts the configured watcher after initialization. Reload the browser
 after rebuilding. Ctrl+C or closing Chromium ends the session and stops owned

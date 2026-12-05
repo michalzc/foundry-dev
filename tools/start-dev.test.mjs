@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { activateModule, createWorldRequest, enableBrowserModule, executable, foundryClient, linkPackage, main, port } from './start-dev.mjs';
+import { activateModule, createWorldRequest, enableBrowserModule, executable, foundryClient, joinBrowserWorld, joinWorld, linkPackage, main, port } from './start-dev.mjs';
 
 async function temporary(t) {
   const root = await mkdtemp(join(tmpdir(), 'foundry dev launcher '));
@@ -141,7 +141,7 @@ server.on('upgrade', (req,socket) => {
 server.listen(port, '127.0.0.1');
 `);
   for (let run = 0; run < 2; run++) {
-    const child = spawn(process.execPath, [join(root, 'tools', 'start-dev.mjs'), configPath, ...(run === 0 ? ['--watch'] : [])], {
+    const child = spawn(process.execPath, [join(root, 'tools', 'start-dev.mjs'), configPath, ...(run === 0 ? ['--watch', '--join'] : [])], {
       cwd: tmpdir(),
       env: { ...process.env, PATH: join(root, 'bin'), CHROMIUM_BIN: '', FOUNDRY_WORLD: '',
         FOUNDRY_PORT: String(await unusedPort()), CHROMIUM_DEBUG_PORT: String(await unusedPort()),
@@ -156,6 +156,7 @@ server.listen(port, '127.0.0.1');
     const deadline = Date.now() + 10000;
     while (!output.includes('World ready:') && child.exitCode === null && Date.now() < deadline) await delay(50);
     assert.match(output, /World ready:/);
+    assert.equal(/joined as Gamemaster/.test(output), run === 0, output);
     if (run === 0) {
       while (!(await readFile(join(root, 'events'), 'utf8')).includes('watch --custom') && Date.now() < deadline) await delay(20);
     }
@@ -181,7 +182,8 @@ server.listen(port, '127.0.0.1');
   const events = await readFile(join(root, 'events'), 'utf8');
   assert.equal(events.split('createWorld').length - 1, 1);
   assert.equal(events.split('launchWorld').length - 1, 1);
-  assert.equal(events.split('navigate').length - 1, packageType === 'module' ? 4 : 2);
+  // One Page.navigate per run, one module evaluation per run, and one join evaluation.
+  assert.equal(events.split('navigate').length - 1, packageType === 'module' ? 5 : 3);
   for (const match of events.matchAll(/(?:foundry|chromium):(\d+)/g)) {
     assert.throws(() => process.kill(Number(match[1]), 0), { code: 'ESRCH' });
   }
@@ -270,7 +272,7 @@ for (const [name, prepare, error] of [
 });
 
 // Minimal CDP server which runs the actual serialized browser function.
-async function cdpFixture(t, game, transientTab = false) {
+async function cdpFixture(t, game, transientTab = false, evaluate) {
   const { createHash } = await import('node:crypto');
   const { runInNewContext } = await import('node:vm');
   const sockets = new Set();
@@ -308,7 +310,13 @@ async function cdpFixture(t, game, transientTab = false) {
       if (request.method === 'Page.reload') {
         for (const module of game.modules.values()) module.active = game.settings.get()[module.id] === true;
       }
-      if (request.method === 'Runtime.evaluate') {
+      if (request.method === 'Runtime.evaluate' && evaluate) {
+        result = await evaluate(request.params.expression, ++evaluations);
+        if (result.error) {
+          const response = Buffer.from(JSON.stringify({ id: request.id, error: result.error }));
+          return socket.write(Buffer.concat([Buffer.from([129, response.length]), response]));
+        }
+      } else if (request.method === 'Runtime.evaluate') {
         evaluations++;
         try {
           const value = await runInNewContext(request.params.expression, { game: evaluations === 1 ? undefined : game, foundry: { utils } });
@@ -384,6 +392,75 @@ test('CDP module startup refuses a settings write that does not persist', async 
   await assert.rejects(enableBrowserModule(debugPort, base, moduleConfig, boundedWait), /did not persist/);
 });
 
+function joinPage(names, pathname = '/join') {
+  const clicks = [];
+  const select = {
+    value: '',
+    options: names.map((name, index) => ({ value: `id-${index}`, textContent: ` ${name} `, disabled: name.startsWith('active:') })),
+  };
+  const button = { click: () => clicks.push(select.value) };
+  const page = {
+    location: { pathname },
+    document: { querySelector: selector => selector.includes('select') ? select : button },
+  };
+  return { page, clicks };
+}
+
+test('join selects the configured user once and recognizes the joined game', () => {
+  const { page, clicks } = joinPage(['Player', 'Gamemaster']);
+  assert.deepEqual(joinWorld('Gamemaster', page, { ready: false }), { state: 'joining' });
+  assert.deepEqual(clicks, ['id-1']);
+  assert.deepEqual(joinWorld('Gamemaster', page, undefined), { state: 'loading' });
+  assert.deepEqual(clicks, ['id-1']);
+  assert.deepEqual(joinWorld('Gamemaster', joinPage([], '/game').page, { ready: true, user: { name: 'Gamemaster' } }), { state: 'ready' });
+  assert.throws(() => joinWorld('Gamemaster', page, { ready: true, user: { name: 'Player' } }), /Logged in as Player/);
+});
+
+test('join waits for the join form and connected users, and refuses unknown users', () => {
+  assert.deepEqual(joinWorld('Gamemaster', joinPage(['Gamemaster'], '/setup').page, undefined), { state: 'loading' });
+  const empty = joinPage([]);
+  empty.page.document.querySelector = () => null;
+  assert.deepEqual(joinWorld('Gamemaster', empty.page, undefined), { state: 'loading' });
+  const busy = joinPage(['active:Gamemaster']);
+  assert.deepEqual(joinWorld('active:Gamemaster', busy.page, undefined), { state: 'loading' });
+  assert.deepEqual(busy.clicks, []);
+  assert.throws(() => joinWorld('Gamemaster', joinPage(['Player']).page, undefined), /User not found/);
+});
+
+test('CDP join submits the join form, retries a destroyed context, and waits for game.ready', async t => {
+  const { runInNewContext } = await import('node:vm');
+  const { page, clicks } = joinPage(['Gamemaster']);
+  const games = [undefined, undefined, { ready: false }, { ready: true, user: { name: 'Gamemaster' } }];
+  const { debugPort, base } = await cdpFixture(t, undefined, false, async (expression, evaluation) => {
+    // The form submission navigates and destroys the execution context.
+    if (evaluation === 2) return { error: { message: 'Execution context was destroyed.' } };
+    if (evaluation >= 3) page.location.pathname = '/game';
+    const value = runInNewContext(expression, { window: page, game: games[evaluation - 1] });
+    return { result: { value } };
+  });
+  let checks = 0;
+  await joinBrowserWorld(debugPort, base, 'Gamemaster', async check => {
+    while (!(await check())) if (++checks > 10) throw new Error('Timed out');
+  });
+  assert.deepEqual(clicks, ['id-0']);
+  assert.equal(checks, 3);
+});
+
+test('CDP join reports a wrong logged-in user', async t => {
+  const { runInNewContext } = await import('node:vm');
+  const { debugPort, base } = await cdpFixture(t, undefined, false, async expression => {
+    try {
+      return { result: { value: runInNewContext(expression, { window: joinPage([], '/game').page, game: { ready: true, user: { name: 'Player' } } }) } };
+    } catch (error) {
+      return { exceptionDetails: { exception: { description: error.message } } };
+    }
+  });
+  await assert.rejects(joinBrowserWorld(debugPort, base, 'Gamemaster', boundedWait), /Logged in as Player/);
+});
+
+test('start-dev rejects an empty --join user before starting processes', async () => {
+  await assert.rejects(main({ foundryVersion: '14.368' }, ['--join=']), /requires a user name/);
+});
 
 test('automatic setup rejects unsupported Foundry generations before starting processes', async () => {
   for (const foundryVersion of ['12.343', '15.1']) {

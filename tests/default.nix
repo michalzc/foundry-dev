@@ -182,6 +182,8 @@ in
     assert !(accepts (validConfig // { packageId = "../escape"; }));
     assert !(accepts (validConfig // { buildCommand = [ ]; }));
     assert !(accepts (validConfig // { debugPort = 32000; }));
+    assert accepts (validConfig // { autoJoin = "Gamemaster"; });
+    assert !(accepts (validConfig // { autoJoin = ""; }));
     pkgs.runCommand "start-dev-config-validation" { } "touch $out";
   development-runtime =
     pkgs.runCommand "start-dev-runtime-tests"

@@ -170,8 +170,51 @@ export async function activateModule(config, clientGame, utils) {
   return { state: changed ? 'reload' : 'ready', active: [...visited].every(id => clientGame.modules.get(id).active) };
 }
 
-export async function enableBrowserModule(debugPort, base, config, waitFor) {
-  console.log('Join the development world as GM in Chromium to enable the project module.');
+// Serialized into the browser; keep all dependencies in the arguments.
+export function joinWorld(user, page, clientGame) {
+  if (clientGame?.ready && clientGame.user) {
+    if (clientGame.user.name !== user) throw new Error(`Logged in as ${clientGame.user.name}, not ${user}.`);
+    return { state: 'ready' };
+  }
+  if (page.location.pathname !== '/join' || page.startDevJoin) return { state: 'loading' };
+  // Foundry 14 names the field userId; 13 used userid.
+  const select = page.document.querySelector('select[name="userId"], select[name="userid"]');
+  const button = page.document.querySelector('button[name="join"]');
+  if (!select || !button) return { state: 'loading' };
+  const option = Array.from(select.options).find(option => option.textContent.trim() === user);
+  if (!option) throw new Error(`User not found on the join screen: ${user}.`);
+  // Foundry disables users that are still connected, e.g. from a previous session.
+  if (option.disabled) return { state: 'loading' };
+  select.value = option.value;
+  page.startDevJoin = true;
+  button.click();
+  return { state: 'joining' };
+}
+
+function retryable(error) {
+  return /Execution context was destroyed|Cannot find context|Foundry tab not found/.test(error.message);
+}
+
+export async function joinBrowserWorld(debugPort, base, user, waitFor) {
+  console.log(`Joining the development world as ${user}.`);
+  const expression = `(${joinWorld.toString()})(${JSON.stringify(user)}, window, typeof game === 'undefined' ? undefined : game)`;
+  await waitFor(async () => {
+    let result;
+    try {
+      result = await browserCall(debugPort, base, 'Runtime.evaluate', { expression, returnByValue: true });
+    } catch (error) {
+      if (retryable(error)) return false;
+      throw error;
+    }
+    if (result.exceptionDetails) {
+      throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+    }
+    return result.result?.value?.state === 'ready';
+  }, 120000);
+}
+
+export async function enableBrowserModule(debugPort, base, config, waitFor, joined = false) {
+  if (!joined) console.log('Join the development world as GM in Chromium to enable the project module.');
   let reloaded = false;
   await waitFor(async () => {
     const expression = `(${activateModule.toString()})(${JSON.stringify(config)}, typeof game === 'undefined' ? undefined : game, typeof foundry === 'undefined' ? undefined : foundry.utils)`;
@@ -179,7 +222,7 @@ export async function enableBrowserModule(debugPort, base, config, waitFor) {
     try {
       result = await browserCall(debugPort, base, 'Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
     } catch (error) {
-      if (/Execution context was destroyed|Cannot find context|Foundry tab not found/.test(error.message)) return false;
+      if (retryable(error)) return false;
       throw error;
     }
     if (result.exceptionDetails) {
@@ -204,10 +247,16 @@ export async function enableBrowserModule(debugPort, base, config, waitFor) {
 
 export async function main(config, args = process.argv.slice(3)) {
   if (args.includes('--help')) {
-    console.log('Usage: start-dev [--watch]\nEnvironment: CHROMIUM_BIN, CHROMIUM_DEBUG_PORT, FOUNDRY_WORLD, FOUNDRY_PORT, FOUNDRY_DATA_PATH\nOptional setup credentials: FOUNDRY_ADMIN_USERNAME, FOUNDRY_ADMIN_PASSWORD');
+    console.log('Usage: start-dev [--watch] [--join[=<user>]]\nEnvironment: CHROMIUM_BIN, CHROMIUM_DEBUG_PORT, FOUNDRY_WORLD, FOUNDRY_PORT, FOUNDRY_DATA_PATH\nOptional setup credentials: FOUNDRY_ADMIN_USERNAME, FOUNDRY_ADMIN_PASSWORD');
     return;
   }
-  if (args.some(arg => arg !== '--watch')) throw new Error('Unknown argument. Use --help.');
+  if (args.some(arg => arg !== '--watch' && arg !== '--join' && !arg.startsWith('--join='))) {
+    throw new Error('Unknown argument. Use --help.');
+  }
+  const joinArgument = args.findLast(arg => arg === '--join' || arg.startsWith('--join='));
+  const joinUser = joinArgument?.startsWith('--join=') ? joinArgument.slice('--join='.length)
+    : joinArgument ? config.autoJoin || 'Gamemaster' : config.autoJoin;
+  if (joinUser === '') throw new Error('--join requires a user name.');
   const major = generation(config.foundryVersion);
   const ROOT = await repositoryRoot(config.git);
   const env = process.env;
@@ -346,11 +395,13 @@ export async function main(config, args = process.argv.slice(3)) {
       return false;
     }, 600000);
     await browserCall(debugPort, base, 'Page.navigate', { url: `${base}/join` });
+    if (joinUser) await joinBrowserWorld(debugPort, base, joinUser, (check, timeout) => waitFor(check, timeout,
+      `Timed out joining as ${joinUser}. The user must exist and have no password.`));
     if (config.packageType === 'module') await enableBrowserModule(debugPort, base, {
       worldId: world, worldSystem: config.worldSystem, packageId: config.packageId,
-    }, (check, timeout) => waitFor(check, timeout, 'Timed out waiting for GM login and module activation.'));
+    }, (check, timeout) => waitFor(check, timeout, 'Timed out waiting for GM login and module activation.'), Boolean(joinUser));
     if (args.includes('--watch')) start(await executable([config.watchCommand[0]]), config.watchCommand.slice(1));
-    console.log(`World ready: ${base}/join\nMCP browser endpoint: http://127.0.0.1:${debugPort}\nPress Ctrl+C to stop.`);
+    console.log(`World ready: ${base}/${joinUser ? `game (joined as ${joinUser})` : 'join'}\nMCP browser endpoint: http://127.0.0.1:${debugPort}\nPress Ctrl+C to stop.`);
     while (!stopping) {
       if (failure) throw failure;
       await delay(500);

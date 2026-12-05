@@ -74,6 +74,7 @@ let
       ],
       browserProfile ? ".dev/chromium",
       debugPort ? 9222,
+      autoJoin ? null,
     }:
     let
       slug = value: builtins.isString value && builtins.match "[a-z0-9]+(-[a-z0-9]+)*" value != null;
@@ -100,6 +101,9 @@ let
     assert pkgs.lib.assertMsg (
       builtins.isInt debugPort && debugPort >= 1024 && debugPort <= 65535 && debugPort != port
     ) "development.debugPort must be 1024–65535 and different from port";
+    assert pkgs.lib.assertMsg (
+      autoJoin == null || nonempty autoJoin
+    ) "development.autoJoin must be null or a nonempty user name";
     assert pkgs.lib.assertMsg (port >= 1024) "start-dev requires a Foundry port of at least 1024";
     {
       inherit
@@ -113,6 +117,7 @@ let
         watchCommand
         browserProfile
         debugPort
+        autoJoin
         port
         ;
       foundryVersion = foundry.version;
