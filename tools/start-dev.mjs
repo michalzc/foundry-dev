@@ -105,10 +105,20 @@ export async function reportStatus(file) {
 // Children inherit this variable; it identifies their process groups after a
 // SIGKILL of start-dev, so a recycled pid is never signalled.
 export const SESSION_VARIABLE = 'START_DEV_SESSION';
+// Chromium zeroes /proc/<pid>/environ to make room for its process title, so
+// it also gets this switch, which it ignores, and is found by its command line.
+export const SESSION_SWITCH = '--start-dev-session';
 
-async function processEnvironment(pid) {
+// Environment entries and command-line arguments of a process. Chromium's
+// rewritten title joins arguments with spaces instead of NULs.
+async function processMarkers(pid) {
   try {
-    if (existsSync('/proc/self/environ')) return (await readFile(`/proc/${pid}/environ`, 'latin1')).split('\0');
+    if (existsSync('/proc/self/environ')) {
+      const read = async name => {
+        try { return await readFile(`/proc/${pid}/${name}`, 'latin1'); } catch { return ''; }
+      };
+      return `${await read('environ')}\0${await read('cmdline')}`.split(/[\0\s]+/);
+    }
     const { stdout } = await runFile('ps', ['eww', '-o', 'command=', '-p', String(pid)]);
     return stdout.split(/\s+/);
   } catch {
@@ -126,13 +136,16 @@ function groupRunning(pid) {
 }
 
 // Stops the process groups a killed session left behind. Only groups whose
-// leader still carries that session's token are signalled.
+// leader still carries that session's token, in its environment or command
+// line, are signalled.
 export async function stopStaleSession(state, timeout = 5000) {
   if (typeof state?.session !== 'string' || !state.session || !Array.isArray(state.groups)) return [];
-  const marker = `${SESSION_VARIABLE}=${state.session}`;
+  const markers = [`${SESSION_VARIABLE}=${state.session}`, `${SESSION_SWITCH}=${state.session}`];
   const owned = [];
   for (const pid of state.groups) {
-    if (Number.isInteger(pid) && pid > 1 && (await processEnvironment(pid))?.includes(marker)) owned.push(pid);
+    if (!Number.isInteger(pid) || pid <= 1) continue;
+    const found = await processMarkers(pid);
+    if (found?.some(value => markers.includes(value))) owned.push(pid);
   }
   const signal = name => {
     for (const pid of owned) {
@@ -468,7 +481,7 @@ export async function main(config, args = process.argv.slice(3)) {
     });
     start(chromium, [
       `--remote-debugging-port=${debugPort}`, '--remote-debugging-address=127.0.0.1',
-      `--user-data-dir=${profile}`, '--no-first-run', base,
+      `--user-data-dir=${profile}`, '--no-first-run', `${SESSION_SWITCH}=${session}`, base,
     ]);
     await waitFor(async () => {
       try {

@@ -255,14 +255,16 @@ until start-dev status > /dev/null; do sleep 1; done
 ```
 
 `groups` lists the process groups of the server, browser and watcher. Each
-child gets `START_DEV_SESSION=<session>` in its environment.
+child gets `START_DEV_SESSION=<session>` in its environment. Chromium also gets
+`--start-dev-session=<session>` on its command line, because it overwrites its
+environment in `/proc` with its process title.
 
 A second `start-dev` using the same browser profile is refused while the
 recorded process runs. If the file is stale, the next `start-dev` stops the
 recorded groups that are still running (SIGTERM, then SIGKILL after five
 seconds), then replaces the file. It only signals a group whose leader still has
-the recorded `START_DEV_SESSION` value, read from `/proc` on Linux or `ps eww`
-elsewhere, so a reused pid is never touched.
+the recorded session in its environment or command line, read from `/proc` on
+Linux or `ps eww` elsewhere, so a reused pid is never touched.
 
 `start-dev` starts Foundry with `--noipdiscovery`. Otherwise a client that joins
 before Foundry's external IP lookup finishes can fail to load, which made

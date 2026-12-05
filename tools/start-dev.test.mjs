@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { activateModule, createWorldRequest, enableBrowserModule, executable, foundryClient, joinBrowserWorld, joinWorld, linkPackage, main, port, readState, reportStatus, SESSION_VARIABLE, stateFile, stopStaleSession, writeState } from './start-dev.mjs';
+import { activateModule, createWorldRequest, enableBrowserModule, executable, foundryClient, joinBrowserWorld, joinWorld, linkPackage, main, port, readState, reportStatus, SESSION_SWITCH, SESSION_VARIABLE, stateFile, stopStaleSession, writeState } from './start-dev.mjs';
 
 async function temporary(t) {
   const root = await mkdtemp(join(tmpdir(), 'foundry dev launcher '));
@@ -248,6 +248,7 @@ server.listen(port, '127.0.0.1');
   }
   const args = JSON.parse(await readFile(join(root, 'browser-args'), 'utf8'));
   assert.ok(args.includes(`--user-data-dir=${join(root, '.dev', 'chromium')}`));
+  assert.ok(args.some(arg => /^--start-dev-session=[0-9a-f-]{36}$/.test(arg)));
   assert.equal(await realpath(join(root, 'data', 'Data', `${packageType}s`, 'example-package')), join(root, 'output with spaces'));
   assert.match(events, /compile --custom/);
   assert.match(events, /watch --custom/);
@@ -552,18 +553,23 @@ test('status exits 0 only when the recorded process runs and is ready, and repor
 
 test('stale session cleanup stops only process groups carrying the session token', async t => {
   const idle = 'setInterval(() => {}, 1000)';
-  function group(env) {
-    const child = spawn(process.execPath, ['-e', idle], { detached: true, stdio: 'ignore', env: { ...process.env, ...env } });
+  function group(env, args = []) {
+    const child = spawn(process.execPath, ['-e', idle, '--', ...args], { detached: true, stdio: 'ignore', env });
     t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* Already stopped. */ } });
     return new Promise(resolve => child.once('spawn', () => resolve(child)));
   }
-  const owned = await group({ [SESSION_VARIABLE]: 'stale-session' });
-  const foreign = await group({ [SESSION_VARIABLE]: 'other-session' });
-  const unmarked = await group({});
-  const ownedExit = new Promise(resolve => owned.once('exit', (code, signal) => resolve(signal)));
-  const state = { pid: 1, session: 'stale-session', groups: [owned.pid, foreign.pid, unmarked.pid, 'x', 1] };
-  assert.deepEqual(await stopStaleSession(state), [owned.pid]);
+  const owned = await group({ ...process.env, [SESSION_VARIABLE]: 'stale-session' });
+  // Like Chromium, which wipes its environment: the token is only in its arguments.
+  const browser = await group({}, [`${SESSION_SWITCH}=stale-session`]);
+  const foreign = await group({ ...process.env, [SESSION_VARIABLE]: 'other-session' }, [`${SESSION_SWITCH}=other-session`]);
+  const unmarked = await group({ ...process.env });
+  const exited = child => new Promise(resolve => child.once('exit', (code, signal) => resolve(signal)));
+  const ownedExit = exited(owned);
+  const browserExit = exited(browser);
+  const state = { pid: 1, session: 'stale-session', groups: [owned.pid, browser.pid, foreign.pid, unmarked.pid, 'x', 1] };
+  assert.deepEqual(await stopStaleSession(state), [owned.pid, browser.pid]);
   assert.equal(await ownedExit, 'SIGTERM');
+  assert.equal(await browserExit, 'SIGTERM');
   assert.doesNotThrow(() => process.kill(foreign.pid, 0));
   assert.doesNotThrow(() => process.kill(unmarked.pid, 0));
   assert.deepEqual(await stopStaleSession({ pid: 1, groups: [foreign.pid] }), []);
