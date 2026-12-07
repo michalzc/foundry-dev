@@ -94,8 +94,8 @@ Foundry and Chromium keep running, and the tab keeps its id. The running instanc
 
 **Status.** Done (2026-12-07, `3bb83d6`): `start-dev restart-world`, through the Unix socket `.dev/start-dev.sock` (`control` in the state file). The shutdown request is sent from the Foundry tab, because Foundry accepts it only from a GM's session. The session then waits until Foundry has closed the database files (from `/proc` on Linux; elsewhere only a one-second wait), and stops the watcher during the build. After a failed build the world stays in Setup until the next `restart-world`. Checked in Mythras NG (Foundry 14.370, `--join --watch`): a changed pack document was live after about 6 s with the same page id, a broken pack file was reported, and restarting after the fix worked. For Foundry 13 the request was only checked against the 13.351 sources.
 *Verified (2026-12-07, Mythras NG, `3bb83d6`, Foundry 14.370):* pack and `system.json` edits were live after a 4.3 s restart, with the same page id. Broken builds, overlapping restarts and a missing GM all exit 1. Module projects on a real server and an administrator password are untested. Two minor problems were found:
-- **Misleading message.** Stopping `start-dev` during a restart's build reported "Build failed; the world stays in Setup". *Fixed (uncommitted):* it now reports "start-dev was stopped during the restart."
-- **`ready` could stay false** when Foundry's status check failed at the start of a restart (found by reading the code). *Fixed (uncommitted):* the check now runs before the state changes.
+- **Misleading message.** Stopping `start-dev` during a restart's build reported "Build failed; the world stays in Setup". *Fixed (`fe54103`):* it now reports "start-dev was stopped during the restart."
+- **`ready` could stay false** when Foundry's status check failed at the start of a restart (found by reading the code). *Fixed (`fe54103`):* the check now runs before the state changes.
 
 Tests cover both fixes.
 
@@ -107,7 +107,10 @@ Tests cover both fixes.
 
 **Done when** a `console.error('x')` run in the tab appears as `[browser] x` in `start-dev`'s output, including after a reload.
 
-**Status.** Done (2026-12-07, uncommitted): `followBrowser` in `tools/start-dev.mjs` starts once Chromium is up and prints errors to stderr, trimmed to 12 lines and 2000 characters. There is no option for warnings. Checked in Mythras NG (Foundry 14.370, `--join --watch`): `console.error('x')` appeared as `[browser] x`, and errors still appeared after `reload`, after `restart-world`, and after the tab was closed and another opened. Uncaught exceptions, rejected promises and a 404 were printed too, and startup printed no `[browser]` line. Foundry 13 was not run.
+**Status.** Done (2026-12-07, `cda3555`): `followBrowser` in `tools/start-dev.mjs` starts once Chromium is up and prints errors to stderr, trimmed to 12 lines and 2000 characters. There is no option for warnings. Checked in Mythras NG (Foundry 14.370, `--join --watch`): `console.error('x')` appeared as `[browser] x`, and errors still appeared after `reload`, after `restart-world`, and after the tab was closed and another opened. Uncaught exceptions, rejected promises and a 404 were printed too, and startup printed no `[browser]` line. Foundry 13 was not run.
+*Verified (2026-12-07, Mythras NG, `cda3555`, Foundry 14.370):* errors were printed as above, including failed asserts, Foundry's own error notifications and throwing hooks; a clean startup, `console.warn` and `console.log` printed nothing. Two minor limitations were found, not fixed:
+- **Crashed tab.** When the tab's renderer crashes, no `[browser]` line appears, and `reload` fails with only "Browser command timed out." `followBrowser` does not handle `Inspector.targetCrashed`.
+- **Switching tabs** (found by reading the code). After `followBrowser` moves to another open Foundry tab, errors that tab logged before the last printed one are skipped, because the "seen" time is shared between tabs.
 
 ## 7. Optional headless Chromium
 
