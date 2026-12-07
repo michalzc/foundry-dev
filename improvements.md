@@ -67,7 +67,7 @@ Problems found during the check, outside this task:
 Checked in Mythras NG (Foundry 14.370, Vite 8.1.5) by running the working tree's `start-dev.mjs` with the project's config: after `touch src/mythras.ts`, the rebuild started 1 ms later and finished 105 ms later, and `reload` reloaded after it and returned once `game.ready` was true (2 s in all). A failing build was not tried there, since that needs a broken source edit; Vite 8's real error output, captured in a scratch project and replayed through the tracker, gave the whole `Build failed with 1 error:` message. Rollup-based Vite (7 and older) most likely prints watch errors without a fixed prefix (not checked), so it would need its own `error` pattern; without a match, `reload` waits until its five-minute timeout.
 *Verified (2026-12-07, Mythras NG, `de5a409`, Foundry 14.370):* `reload` right after an edit exited 0 with the new code live. TypeScript syntax, unresolved import and SCSS errors each made it exit 1 with the build error and without reloading the tab, and it worked again once the error was fixed. The limitations found are task 8.
 
-## 4. Turn off UPnP
+## 4. Turn off UPnP — done
 
 **Problem.** Every start logs `[error] Failed to create requested UPnP mapping`. The agent's instructions have to call it harmless, and it trips any check that looks for errors. A dev server bound to 127.0.0.1 has no use for UPnP.
 
@@ -75,7 +75,8 @@ Checked in Mythras NG (Foundry 14.370, Vite 8.1.5) by running the working tree's
 
 **Done when** a healthy `start-dev` run logs no error-level line.
 
-**Status.** Done (2026-12-07), uncommitted: `start-foundry` always passes `--noupnp`, so manual runs skip UPnP too. The sources of Foundry 13.351 and 14.370 both handle the flag. Checked in Mythras NG (14.370): a `start-dev --join --watch` run reached ready with no error-level line. Foundry 13 was not run.
+**Status.** Done (2026-12-07, `170e009`): `start-foundry` always passes `--noupnp`, so manual runs skip UPnP too. The sources of Foundry 13.351 and 14.370 both handle the flag. Checked in Mythras NG (14.370): a `start-dev --join --watch` run reached ready with no error-level line. Foundry 13 was not run.
+*Verified (2026-12-07, Mythras NG, `170e009`):* the same run from the pinned flake logged no error-level line, with `"upnp": true` still in `options.json`.
 
 ## 5. Reload the world without a full restart — done
 
@@ -91,7 +92,12 @@ Foundry and Chromium keep running, and the tab keeps its id. The running instanc
 
 **Done when** a pack source change is live after `start-dev restart-world` with the same Chromium page id, and the state file shows the new build.
 
-**Status.** Done (2026-12-07), uncommitted: `start-dev restart-world`, through the Unix socket `.dev/start-dev.sock` (`control` in the state file). The shutdown request is sent from the Foundry tab, because Foundry accepts it only from a GM's session. The session then waits until Foundry has closed the database files (from `/proc` on Linux; elsewhere only a one-second wait), and stops the watcher during the build. After a failed build the world stays in Setup until the next `restart-world`. Checked in Mythras NG (Foundry 14.370, `--join --watch`): a changed pack document was live after about 6 s with the same page id, a broken pack file was reported, and restarting after the fix worked. For Foundry 13 the request was only checked against the 13.351 sources.
+**Status.** Done (2026-12-07, `3bb83d6`): `start-dev restart-world`, through the Unix socket `.dev/start-dev.sock` (`control` in the state file). The shutdown request is sent from the Foundry tab, because Foundry accepts it only from a GM's session. The session then waits until Foundry has closed the database files (from `/proc` on Linux; elsewhere only a one-second wait), and stops the watcher during the build. After a failed build the world stays in Setup until the next `restart-world`. Checked in Mythras NG (Foundry 14.370, `--join --watch`): a changed pack document was live after about 6 s with the same page id, a broken pack file was reported, and restarting after the fix worked. For Foundry 13 the request was only checked against the 13.351 sources.
+*Verified (2026-12-07, Mythras NG, `3bb83d6`, Foundry 14.370):* pack and `system.json` edits were live after a 4.3 s restart, with the same page id. Broken builds, overlapping restarts and a missing GM all exit 1. Module projects on a real server and an administrator password are untested. Two minor problems were found:
+- **Misleading message.** Stopping `start-dev` during a restart's build reported "Build failed; the world stays in Setup". *Fixed (uncommitted):* it now reports "start-dev was stopped during the restart."
+- **`ready` could stay false** when Foundry's status check failed at the start of a restart (found by reading the code). *Fixed (uncommitted):* the check now runs before the state changes.
+
+Tests cover both fixes.
 
 ## 6. Write browser console errors into the log
 

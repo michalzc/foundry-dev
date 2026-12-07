@@ -888,9 +888,11 @@ export async function main(config, args = process.argv.slice(3)) {
     const before = { ready: state.ready, joined: state.joined };
     try {
       console.log('Restarting the development world.');
+      // After a failed restart the world is still in Setup. Checked first: if
+      // Foundry does not answer, the session's state stays as it was.
+      const active = await worldActive();
       await updateState({ ready: false, joined: null });
-      // After a failed restart the world is still in Setup.
-      if (await worldActive()) {
+      if (active) {
         try { await closeWorld(); }
         catch (error) {
           // Refused: the session carries on as before.
@@ -910,7 +912,9 @@ export async function main(config, args = process.argv.slice(3)) {
       const message = `World restarted: ${base}/${joinUser ? `game (joined as ${joinUser})` : 'join'}`;
       console.log(message);
       return message;
-    } catch (error) {
+    } catch (cause) {
+      // Stopping kills the build and cancels every wait, so the error misleads.
+      const error = stopping ? new Error('start-dev was stopped during the restart.', { cause }) : cause;
       console.error(`Restarting the world failed: ${error.message}`);
       throw error;
     } finally {

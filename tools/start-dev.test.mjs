@@ -111,6 +111,7 @@ if (process.argv[2] === 'watch') {
   rebuild();
   setInterval(() => { const text = read(); if (text !== last) { last = text; rebuild(); } }, 50);
 } else {
+  if (fs.existsSync('slow-build')) { fs.appendFileSync('events', 'slow build\\n'); setInterval(() => {}, 1000); return; }
   if (fs.existsSync('broken-pack')) { console.error('\x1b[31mInvalid pack\x1b[39m'); process.exit(3); }
   fs.mkdirSync('output with spaces', { recursive: true });
 }
@@ -124,6 +125,7 @@ let active = Boolean(process.env.FOUNDRY_WORLD) && fs.existsSync(manifest);
 fs.appendFileSync('events', 'foundry:' + process.pid + '\\n');
 fs.writeFileSync('foundry-args', JSON.stringify(process.argv.slice(2)));
 const server = http.createServer(async (req, res) => {
+  if (req.url === '/api/status' && fs.existsSync('broken-status')) { res.writeHead(500); return res.end(); }
   if (req.url === '/api/status') return res.end(JSON.stringify({active, world: 'example-world', system: 'example-system'}));
   if (req.url === '/') { res.writeHead(302, {Location: active ? '/join' : '/setup'}); return res.end(); }
   if (req.method === 'POST' && req.headers.origin !== 'http://' + req.headers.host) {
@@ -250,6 +252,15 @@ server.listen(port, '127.0.0.1');
       const restartArgs = [join(root, 'tools', 'start-dev.mjs'), configPath, 'restart-world'];
       const sessionState = () => readState(join(root, '.dev', 'start-dev.json'));
       const beforeRestart = await sessionState();
+      // A restart that fails before it touches the world leaves the session ready.
+      await writeFile(join(root, 'broken-status'), '');
+      const refused = await runNode(restartArgs, statusOptions);
+      await rm(join(root, 'broken-status'));
+      assert.equal(refused.code, 1);
+      assert.match(refused.stderr, /Foundry status endpoint failed/);
+      const untouched = await sessionState();
+      assert.equal(untouched.ready, true);
+      assert.equal(untouched.joined, 'Gamemaster');
       await writeFile(join(root, 'broken-pack'), '');
       const brokenRestart = await runNode(restartArgs, statusOptions);
       assert.equal(brokenRestart.code, 1);
@@ -276,12 +287,23 @@ server.listen(port, '127.0.0.1');
       const actions = (await readFile(join(root, 'events'), 'utf8')).split('\n');
       assert.deepEqual(actions.slice(actions.indexOf('worldShutdown')).filter(line => /^(worldShutdown|compile|launchWorld)/.test(line)),
         ['worldShutdown', 'compile --custom', 'compile --custom', 'launchWorld']);
+      // Stopping the session during a restart's build is not reported as a failed build.
+      await writeFile(join(root, 'slow-build'), '');
+      const interrupted = runNode(restartArgs, statusOptions);
+      const slowDeadline = Date.now() + 10000;
+      while (!(await readFile(join(root, 'events'), 'utf8')).includes('slow build') && Date.now() < slowDeadline) await delay(20);
+      child.kill('SIGTERM');
+      const { code, stderr } = await interrupted;
+      await rm(join(root, 'slow-build'));
+      assert.equal(code, 1);
+      assert.match(stderr, /start-dev was stopped during the restart/);
+      assert.doesNotMatch(output + stderr, /Build failed; the world stays in Setup.*\n(?!Invalid pack)/);
     } else {
       const unwatched = await runNode([join(root, 'tools', 'start-dev.mjs'), configPath, 'reload'], statusOptions);
       assert.equal(unwatched.code, 1);
       assert.match(unwatched.stderr, /without --watch/);
     }
-    child.kill('SIGTERM');
+    if (child.exitCode === null) child.kill('SIGTERM');
     assert.equal(await exited, 0, output);
     assert.equal(await readState(join(root, '.dev', 'start-dev.json')), undefined);
     const stopped = await runNode([join(root, 'tools', 'start-dev.mjs'), configPath, 'status'], statusOptions);
@@ -336,8 +358,9 @@ server.listen(port, '127.0.0.1');
   assert.equal(events.split('launchWorld').length - 1, 2);
   // One Page.navigate per run, one module evaluation per run, one join
   // evaluation, and one reload: marker, Page.reload, page and game checks. The
-  // restarts add the shutdown, two Page.navigate, a join and a module evaluation.
-  assert.equal(events.split('cdp ').length - 1, packageType === 'module' ? 18 : 13);
+  // restarts add the shutdown, two Page.navigate, a join and a module evaluation,
+  // and the interrupted one a shutdown and a Page.navigate.
+  assert.equal(events.split('cdp ').length - 1, packageType === 'module' ? 20 : 15);
   for (const match of events.matchAll(/(?:foundry|chromium):(\d+)/g)) {
     assert.throws(() => process.kill(Number(match[1]), 0), { code: 'ESRCH' });
   }
