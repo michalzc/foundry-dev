@@ -160,7 +160,7 @@ development = {
 | `browserProfile` | `".dev/chromium"` | Persistent profile path, relative to the Git root or absolute |
 | `debugPort` | `9222` | Chromium debugging port, 1024–65535 |
 | `autoJoin` | `null` | User to join the world as on every start, e.g. `"Gamemaster"` |
-| `watchReady` | `{ }` (Vite defaults) | Regular expressions for the watcher's `start`, `ok` and `error` lines; see below |
+| `watchReady` | `{ }` (Vite defaults) | Regular expressions for the watcher's `start`, `ok` and `error` lines, and `reload`'s `wait`; see below |
 
 IDs must be lowercase slugs. Command arrays are passed directly to the process;
 there is no shell expansion. Both development ports must be at least 1024 and
@@ -273,6 +273,7 @@ until start-dev status > /dev/null; do sleep 1; done
 `--watch`, each rebuild, and each `restart-world` build. While a build runs, `at`
 and `ok` are `null`. A failed watch build also has `error`, the first 40 lines of
 its message; for a failed `restart-world` build it is the last 40 lines of output.
+JavaScript stack frames are left out of both.
 
 `control` is the Unix socket `restart-world` uses. It is `null` until the first
 start has finished, or if the socket cannot be created, for example because its
@@ -329,7 +330,9 @@ start-dev reload
 ```
 
 It waits one second for the watcher to notice the edit, and then until no build
-runs (at most five minutes). If the latest build failed, it prints the error and
+runs (at most five minutes). If the watcher needs longer than that to print its
+`start` line, `reload` would load the old build; set a longer wait in milliseconds
+(at most 60000), e.g. `watchReady.wait = 3000;`. If the latest build failed, it prints the error and
 exits 1 without reloading. Otherwise it reloads the Foundry tab, ignoring the
 cache, waits until the new page has loaded and, with `--join` or `autoJoin`,
 until `game.ready` is true as that user (joining again if the reload lost the

@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { activateModule, browserError, browserLines, buildTracker, controlRequest, controlServer, createWorldRequest, enableBrowserModule, executable, followBrowser, foundryClient, holdsFiles, joinBrowserWorld, joinWorld, lineSplitter, linkPackage, main, plainText, port, readState, reloadBrowser, reloadSession, reportStatus, restartSession, SESSION_SWITCH, SESSION_VARIABLE, shutDownBrowserWorld, shutDownWorld, stateFile, stopStaleSession, waitForBuild, watchPatterns, writeState } from './start-dev.mjs';
+import { activateModule, browserError, browserLines, buildTracker, controlRequest, controlServer, createWorldRequest, enableBrowserModule, executable, followBrowser, foundryClient, holdsFiles, joinBrowserWorld, joinWorld, lineSplitter, linkPackage, main, plainText, port, readState, reloadBrowser, reloadSession, reportStatus, restartSession, SESSION_SWITCH, SESSION_VARIABLE, shutDownBrowserWorld, shutDownWorld, stackFrame, stateFile, stopStaleSession, waitForBuild, watchPatterns, writeState } from './start-dev.mjs';
 
 async function temporary(t) {
   const root = await mkdtemp(join(tmpdir(), 'foundry dev launcher '));
@@ -103,7 +103,7 @@ if (process.argv[2] === 'watch') {
     const text = read();
     console.log('\\nbuild started...');
     setTimeout(() => {
-      if (text.includes('broken')) return console.error('Build failed with 1 error:\\n\\n\\x1b[31m[PARSE_ERROR] \\x1b[0mUnexpected token');
+      if (text.includes('broken')) return console.error('Build failed with 1 error:\\n\\n\\x1b[31m[PARSE_ERROR] \\x1b[0mUnexpected token\\n    at parse (/tool/parser.js:1:2)');
       fs.appendFileSync('events', 'built ' + text + '\\n');
       console.log('built in 300ms.');
     }, 300);
@@ -112,7 +112,7 @@ if (process.argv[2] === 'watch') {
   setInterval(() => { const text = read(); if (text !== last) { last = text; rebuild(); } }, 50);
 } else {
   if (fs.existsSync('slow-build')) { fs.appendFileSync('events', 'slow build\\n'); setInterval(() => {}, 1000); return; }
-  if (fs.existsSync('broken-pack')) { console.error('\x1b[31mInvalid pack\x1b[39m'); process.exit(3); }
+  if (fs.existsSync('broken-pack')) { console.error('\x1b[31mInvalid pack\x1b[39m\\n    at compile (/tool/packs.js:1:2)'); process.exit(3); }
   fs.mkdirSync('output with spaces', { recursive: true });
 }
 `);
@@ -247,11 +247,16 @@ server.listen(port, '127.0.0.1');
       const built = await readState(join(root, '.dev', 'start-dev.json'));
       assert.equal(built.build.ok, true);
       assert.ok(Date.parse(built.build.at) >= Date.parse(built.build.started));
-      // A failed rebuild is reported, and the tab is not reloaded.
+      // A failed rebuild is reported, and the tab is not reloaded. The edit comes
+      // after the default wait, as if the watcher were slow, so this needs watchReady.wait.
+      const slowConfig = join(root, 'slow-config.json');
+      await writeFile(slowConfig, JSON.stringify({ ...JSON.parse(await readFile(configPath, 'utf8')), watchReady: { wait: 4000 } }));
+      const failing = runNode([reloadArgs[0], slowConfig, 'reload'], statusOptions);
+      await delay(2000);
       await writeFile(join(root, 'edit'), 'broken');
-      const failedReload = await runNode(reloadArgs, statusOptions);
+      const failedReload = await failing;
       assert.equal(failedReload.code, 1);
-      assert.match(failedReload.stderr, /Build failed; not reloading\.\nBuild failed with 1 error:\n\n\[PARSE_ERROR\] Unexpected token/);
+      assert.match(failedReload.stderr, /Build failed; not reloading\.\nBuild failed with 1 error:\n\n\[PARSE_ERROR\] Unexpected token\s*$/);
       const events = await readFile(join(root, 'events'), 'utf8');
       assert.equal(events.split('cdp Page.reload').length - 1, 1);
       assert.match(output, /\[PARSE_ERROR\]/);
@@ -783,6 +788,27 @@ test('build tracker publishes running, finished and failed builds with the whole
   assert.deepEqual(published.slice(-3).map(build => build.ok), [null, false, null]);
   assert.equal(published.at(-2).error, 'error during build:');
   tracker.close();
+});
+
+test('build errors leave out stack frames, which do not count towards their length', async () => {
+  for (const frame of [
+    '    at Object.wrapException (/project/node_modules/sass/sass.dart.js:2310:47)',
+    '    at /project/node_modules/sass/sass.dart.js:91604:23',
+    '    at async file:///project/node_modules/vite/dist/node/cli.js:12:3',
+    '    at new Promise (<anonymous>)',
+    '    at async Promise.all (index 0)',
+    '    at aggregate (/project/tool.js:1:2) {',
+  ]) assert.ok(stackFrame(frame), frame);
+  for (const line of ['  src/styles/_chat.scss 83:13  @use', 'at line 3:4', '   at least one selector is required', '83 │ .x { color: $nope; }']) {
+    assert.ok(!stackFrame(line), line);
+  }
+  let build;
+  const tracker = buildTracker(watchPatterns(), value => { build = value; }, { quiet: 20 });
+  tracker.line('Build failed with 1 error:');
+  for (let i = 0; i < 50; i++) tracker.line(`\x1b[90m    at visit (/project/sass.dart.js:${i}:1)\x1b[39m`);
+  tracker.line('  src/styles/main.scss 5:1  root stylesheet');
+  tracker.close();
+  assert.equal(build.error, 'Build failed with 1 error:\n  src/styles/main.scss 5:1  root stylesheet');
 });
 
 test('build wait covers a build started just after the call and one already running', async t => {

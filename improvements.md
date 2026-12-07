@@ -126,7 +126,7 @@ Tests cover both fixes.
 - **Headless mode is not recorded** in the state file, so `status` cannot tell whether a session has a window.
 - **Shutdown noise.** Stopping a headless session logs four Chromium `ERROR:` lines (zygote and crashpad). They look harmless, but on a failed start they appear just before `start-dev`'s own message.
 
-## 8. Fix the limitations of `start-dev reload`
+## 8. Fix the limitations of `start-dev reload` — done
 
 **Problem.** Verifying task 3 found two limitations:
 - **Possible stale reload.** `reload` gives the watcher one second to notice an edit. Vite was always well within that in Mythras NG, but a slower watcher could miss it, and `reload` would then load the old bundle and still exit 0.
@@ -135,3 +135,5 @@ Tests cover both fixes.
 **Task.** Make the wait for the watcher configurable per project, for example in `development.watchReady`, keeping one second as the default. Leave stack trace lines out of the recorded build error.
 
 **Done when** a project with a slow watcher can set a longer wait, and an SCSS error is reported without its stack trace.
+
+**Status.** Done (2026-12-08): `development.watchReady.wait` sets the wait in milliseconds (0–60000, default 1000), and JavaScript stack frames are left out of the error of a failed watch or `restart-world` build. The session test covers an edit noticed two seconds after `reload` starts. Vite's real output for an SCSS error in Mythras NG, replayed through the tracker, was reported without its ten stack frames; Vite itself still repeats the Sass message three times. Not run in a live Foundry session.

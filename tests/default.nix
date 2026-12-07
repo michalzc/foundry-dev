@@ -189,6 +189,10 @@ in
     assert accepts (validConfig // { watchReady.ok = "compiled"; });
     assert !(accepts (validConfig // { watchReady.done = "compiled"; }));
     assert !(accepts (validConfig // { watchReady.error = ""; }));
+    assert accepts (validConfig // { watchReady.wait = 3000; });
+    assert !(accepts (validConfig // { watchReady.wait = "3000"; }));
+    assert !(accepts (validConfig // { watchReady.wait = -1; }));
+    assert !(accepts (validConfig // { watchReady.wait = 60001; }));
     pkgs.runCommand "start-dev-config-validation" { } "touch $out";
   development-runtime =
     pkgs.runCommand "start-dev-runtime-tests"

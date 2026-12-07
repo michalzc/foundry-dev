@@ -86,17 +86,20 @@ let
         && builtins.all builtins.isString value
         && builtins.head value != "";
       nonempty = value: builtins.isString value && value != "";
-      patterns =
+      watchSettings =
         value:
         builtins.isAttrs value
         && builtins.all (
           name:
-          builtins.elem name [
-            "start"
-            "ok"
-            "error"
-          ]
-          && nonempty value.${name}
+          if name == "wait" then
+            builtins.isInt value.wait && value.wait >= 0 && value.wait <= 60000
+          else
+            builtins.elem name [
+              "start"
+              "ok"
+              "error"
+            ]
+            && nonempty value.${name}
         ) (builtins.attrNames value);
     in
     assert pkgs.lib.assertMsg (builtins.elem packageType [
@@ -117,8 +120,8 @@ let
     assert pkgs.lib.assertMsg (
       autoJoin == null || nonempty autoJoin
     ) "development.autoJoin must be null or a nonempty user name";
-    assert pkgs.lib.assertMsg (patterns watchReady)
-      "development.watchReady may only set start, ok and error, as nonempty regular expressions";
+    assert pkgs.lib.assertMsg (watchSettings watchReady)
+      "development.watchReady may only set start, ok and error, as nonempty regular expressions, and wait, as 0–60000 milliseconds";
     assert pkgs.lib.assertMsg (port >= 1024) "start-dev requires a Foundry port of at least 1024";
     {
       inherit

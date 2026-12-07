@@ -260,6 +260,12 @@ export function lineSplitter(onLine) {
 const ERROR_LINES = 40;
 const ERROR_LENGTH = 4000;
 
+// A JavaScript stack frame, such as "    at visit (/path/sass.dart.js:2310:47)".
+// Frames point into the build tool, and crowd the message out of the error.
+export function stackFrame(text) {
+  return /^\s+at .*(?::\d+:\d+|<anonymous>|native|index \d+)\)?(?: \{)?$/.test(text);
+}
+
 // Follows the watcher's output and publishes each build: { started, at: null,
 // ok: null } while it runs, then { started, at, ok, error? }. A failure is
 // published once its message has been quiet for `quiet` ms, or when the next
@@ -278,7 +284,7 @@ export function buildTracker(patterns, publish, { quiet = 250, now = () => new D
     publish(build);
   }
   function collect(text) {
-    if (errorLines.length < ERROR_LINES) errorLines.push(text);
+    if (errorLines.length < ERROR_LINES && !stackFrame(text)) errorLines.push(text);
     clearTimeout(timer);
     timer = setTimeout(finishError, quiet);
   }
@@ -754,7 +760,7 @@ export async function main(config, args = process.argv.slice(3)) {
   }
   if (args[0] === 'reload') {
     if (args.length > 1) throw new Error('Unknown argument. Use --help.');
-    return reloadSession(stateFile(await repositoryRoot(config.git), config.browserProfile));
+    return reloadSession(stateFile(await repositoryRoot(config.git), config.browserProfile), { settle: config.watchReady?.wait });
   }
   if (args[0] === 'restart-world') {
     if (args.length > 1) throw new Error('Unknown argument. Use --help.');
@@ -879,7 +885,8 @@ export async function main(config, args = process.argv.slice(3)) {
       capture ? colour : {}, false, capture ? PIPED : 'inherit');
     const tail = [];
     if (capture) echo(build, line => {
-      tail.push(plainText(line));
+      const text = plainText(line);
+      if (!stackFrame(text)) tail.push(text);
       if (tail.length > ERROR_LINES) tail.shift();
     });
     const closed = new Promise(accept => build.once('close', accept));
