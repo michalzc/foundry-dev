@@ -120,7 +120,11 @@ Tests cover both fixes.
 
 **Done when** `start-dev --headless --join` reaches `World ready:` with no window, and the MCP can screenshot the tab.
 
-**Status.** Done (2026-12-07, uncommitted): `start-dev --headless` or `CHROMIUM_HEADLESS=1` passes `--headless=new --window-size=1400,900`. In headless mode `start-dev` exits 1 when Foundry needs its license or administrator authentication, and refuses a module project without `--join` or `autoJoin`, since that waits for a GM login. Checked in Mythras NG (Foundry 14.370): `--headless --join --watch` reached ready with no window, the MCP took a screenshot (page 1400×813, WebGL 2 working), and `reload` and `restart-world` worked. Foundry 13 was not run.
+**Status.** Done (2026-12-07, `b0ae976`): `start-dev --headless` or `CHROMIUM_HEADLESS=1` passes `--headless=new --window-size=1400,900`. In headless mode `start-dev` exits 1 when Foundry needs its license or administrator authentication, and refuses a module project without `--join` or `autoJoin`, since that waits for a GM login. Checked in Mythras NG (Foundry 14.370): `--headless --join --watch` reached ready with no window, the MCP took a screenshot (page 1400×813, WebGL 2 working), and `reload` and `restart-world` worked. Foundry 13 was not run.
+*Verified (2026-12-07, Mythras NG, `b0ae976`, Foundry 14.370):* `--headless --join --watch` reached ready as Gamemaster with no window, the screenshot showed the scene rendered, and the project's smoke test passed. `reload`, `restart-world` and recovery after a `kill -9` worked. A missing license and an unknown user each exit 1 with the ports freed. Module projects on a real server, a real administrator password and a live run with the visible window are untested. Three minor issues were found, not fixed:
+- **Misleading hint.** In a headless session without `--join`, `restart-world` refuses with "Join as GM in Chromium", but there is no window to do that in.
+- **Headless mode is not recorded** in the state file, so `status` cannot tell whether a session has a window.
+- **Shutdown noise.** Stopping a headless session logs four Chromium `ERROR:` lines (zygote and crashpad). They look harmless, but on a failed start they appear just before `start-dev`'s own message.
 
 ## 8. Fix the limitations of `start-dev reload`
 

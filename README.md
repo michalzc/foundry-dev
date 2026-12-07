@@ -220,10 +220,11 @@ the Foundry tab as that user. The user must exist and have no password; the
 launcher waits up to two minutes. Without it, login remains interactive.
 
 With `--headless` or `CHROMIUM_HEADLESS=1`, Chromium runs headless, with a
-1400×900 window size (the page itself is a little shorter); debugging tools can still drive and screenshot the tab. Nobody can
-answer a prompt there, so `start-dev` exits 1 with a message if Foundry needs its
-license entered or accepted, or administrator authentication without
-`FOUNDRY_ADMIN_PASSWORD`. Module projects also need `--join` or `autoJoin`.
+1400×900 window size (the page itself is a little shorter); debugging tools can
+still drive and screenshot the tab. Nobody can answer a prompt there, so
+`start-dev` exits 1 with a message if Foundry needs its license entered or
+accepted, or administrator authentication without `FOUNDRY_ADMIN_PASSWORD`.
+Module projects also need `--join` or `autoJoin`.
 
 For modules, install the configured world system and required modules first.
 Join the world as GM in Chromium when prompted, or use `--join` with a GM user.
