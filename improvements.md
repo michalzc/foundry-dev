@@ -99,13 +99,15 @@ Foundry and Chromium keep running, and the tab keeps its id. The running instanc
 
 Tests cover both fixes.
 
-## 6. Write browser console errors into the log
+## 6. Write browser console errors into the log — done
 
 **Problem.** Server errors appear in `start-dev`'s output, but client errors only appear in the browser console. An agent has to ask the MCP for console messages separately, and the user has to open DevTools.
 
 **Task.** Keep one debugging-protocol session open to the Foundry tab, with `Runtime.enable` and `Log.enable`. Print `Runtime.exceptionThrown` events and error-level `Runtime.consoleAPICalled` / `Log.entryAdded` events as `[browser] <message>` lines, trimmed to a sensible length. Warnings could be an option, since a clean Foundry 14 load logs none. Reconnect when the tab reloads or navigates.
 
 **Done when** a `console.error('x')` run in the tab appears as `[browser] x` in `start-dev`'s output, including after a reload.
+
+**Status.** Done (2026-12-07, uncommitted): `followBrowser` in `tools/start-dev.mjs` starts once Chromium is up and prints errors to stderr, trimmed to 12 lines and 2000 characters. There is no option for warnings. Checked in Mythras NG (Foundry 14.370, `--join --watch`): `console.error('x')` appeared as `[browser] x`, and errors still appeared after `reload`, after `restart-world`, and after the tab was closed and another opened. Uncaught exceptions, rejected promises and a 404 were printed too, and startup printed no `[browser]` line. Foundry 13 was not run.
 
 ## 7. Optional headless Chromium
 

@@ -285,6 +285,13 @@ Linux or `ps eww` elsewhere, so a reused pid is never touched.
 before Foundry's external IP lookup finishes can fail to load, which made
 `--join` time out. Invitation links show only the local address.
 
+Once Chromium has started, `start-dev` also prints the Foundry tab's errors to
+stderr, each line prefixed with `[browser] `: uncaught exceptions, `console.error`
+and failed `console.assert` calls, and errors the browser reports itself, such as
+a resource that failed to load. Messages are trimmed to 12 lines and 2000
+characters. Warnings are not printed. It follows one Foundry tab through reloads
+and navigation; if that tab is closed, it moves to the next one it finds.
+
 Without `development`, the factory and manual `start-foundry` workflow remain
 unchanged. Link built system/module outputs yourself in that workflow.
 

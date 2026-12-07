@@ -51,7 +51,8 @@ Checks never need a licensed Foundry archive or a running server.
   dependencies in the browser over the Chrome DevTools Protocol
   (`browserCall`, `enableBrowserModule`). `start-dev restart-world` asks the
   running session to restart its world through a Unix socket (`controlServer`,
-  `controlRequest`). Helpers are exported for the tests.
+  `controlRequest`). `followBrowser` prints the tab's errors as `[browser]`
+  lines. Helpers are exported for the tests.
 - `tools/start-dev.test.mjs`: `node:test` suite using fake executables, a mock
   Foundry HTTP server and a mock CDP endpoint.
 - `tests/default.nix`: Nix checks. They swap the licensed package for a

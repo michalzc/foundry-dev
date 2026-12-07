@@ -363,11 +363,16 @@ export function createWorldRequest(major, world, title, system) {
   return major >= 14 ? ['/create', { ...body, launch: false }] : ['/setup', body];
 }
 
-export async function browserCall(debugPort, base, method, params = {}) {
+async function foundryTab(debugPort, base) {
   const response = await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(5000) });
   const tabs = await response.json();
   const tab = tabs.find(tab => tab.type === 'page' && (tab.url === base || tab.url.startsWith(`${base}/`)));
   if (!tab?.webSocketDebuggerUrl) throw new Error(`Foundry tab not found. Open ${base}/join in Chromium.`);
+  return tab;
+}
+
+export async function browserCall(debugPort, base, method, params = {}) {
+  const tab = await foundryTab(debugPort, base);
   const socket = new WebSocket(tab.webSocketDebuggerUrl);
   return new Promise((accept, reject) => {
     let settled = false;
@@ -392,6 +397,108 @@ export async function browserCall(debugPort, base, method, params = {}) {
     socket.addEventListener('error', () => finish(new Error('Browser command failed.')), { once: true });
     socket.addEventListener('close', () => finish(new Error('Browser connection closed.')), { once: true });
   });
+}
+
+// A console argument as text. Errors are described by their stack.
+function remoteText(object) {
+  if (object.type === 'string') return object.value;
+  if (object.unserializableValue) return object.unserializableValue;
+  if (object.subtype !== 'error' && object.preview) {
+    const { preview } = object;
+    const array = preview.subtype === 'array';
+    const items = preview.properties.map(({ name, value }) => array ? value : `${name}: ${value}`);
+    if (preview.overflow) items.push('…');
+    return array ? `[${items.join(', ')}]` : `{${items.join(', ')}}`;
+  }
+  return object.description ?? String(object.value === undefined ? object.type : object.value);
+}
+
+// Fills in the console's format placeholders; %c only styles the text.
+function consoleText(args) {
+  const rest = [...args];
+  let text = '';
+  if (rest[0]?.type === 'string') {
+    text = rest.shift().value.replace(/%([%csdifoO])/g, (match, kind) => {
+      if (kind === '%') return '%';
+      if (!rest.length) return match;
+      const value = remoteText(rest.shift());
+      return kind === 'c' ? '' : value;
+    });
+    if (!rest.length) return text;
+  }
+  return [...(text ? [text] : []), ...rest.map(remoteText)].join(' ');
+}
+
+const at = (url, line) => url ? ` (${url}${Number.isInteger(line) ? `:${line + 1}` : ''})` : '';
+
+// The error a debugging-protocol event reports, as { text, timestamp }, or undefined.
+export function browserError({ method, params }) {
+  if (method === 'Runtime.consoleAPICalled' && params.type === 'error') {
+    return { text: consoleText(params.args), timestamp: params.timestamp };
+  }
+  if (method === 'Runtime.consoleAPICalled' && params.type === 'assert') {
+    return { text: `Assertion failed: ${consoleText(params.args)}`, timestamp: params.timestamp };
+  }
+  if (method === 'Runtime.exceptionThrown') {
+    const { text, exception, url, lineNumber } = params.exceptionDetails;
+    const thrown = exception ? ` ${remoteText(exception)}` : '';
+    return { text: `${text}${thrown}${thrown.includes('\n') ? '' : at(url, lineNumber)}`, timestamp: params.timestamp };
+  }
+  if (method === 'Log.entryAdded' && params.entry.level === 'error') {
+    const { text, url, lineNumber, timestamp } = params.entry;
+    return { text: `${text}${at(url, lineNumber)}`, timestamp };
+  }
+  return undefined;
+}
+
+const BROWSER_LINES = 12;
+const BROWSER_LENGTH = 2000;
+
+// Prefixes every line, and trims long messages such as deep stack traces.
+export function browserLines(text) {
+  const all = text.slice(0, BROWSER_LENGTH).trimEnd().split('\n');
+  const lines = all.slice(0, BROWSER_LINES);
+  if (text.length > BROWSER_LENGTH || all.length > BROWSER_LINES) lines.push('…');
+  return lines.map(line => `[browser] ${line}`).join('\n');
+}
+
+// Prints the Foundry tab's errors until aborted. The connection survives reloads
+// and navigation; if it closes, e.g. with the tab, it is opened again.
+export async function followBrowser(debugPort, base, signal, { print = console.error, interval = 1000 } = {}) {
+  // Enabling the domains replays the page's earlier messages, so a new
+  // connection skips those up to the last one seen.
+  let seen = -Infinity;
+  while (!signal.aborted) {
+    try {
+      const tab = await foundryTab(debugPort, base);
+      if (signal.aborted) return;
+      const since = seen;
+      const socket = new WebSocket(tab.webSocketDebuggerUrl);
+      const close = () => socket.close();
+      signal.addEventListener('abort', close, { once: true });
+      await new Promise(accept => {
+        socket.addEventListener('open', () => {
+          for (const [index, method] of ['Runtime.enable', 'Log.enable'].entries()) {
+            socket.send(JSON.stringify({ id: index + 1, method, params: {} }));
+          }
+        });
+        socket.addEventListener('message', event => {
+          // An unexpected event must not end the session.
+          try {
+            const error = browserError(JSON.parse(event.data));
+            if (!error || error.timestamp <= since) return;
+            seen = Math.max(seen, error.timestamp);
+            print(browserLines(error.text));
+          } catch { /* Not a message we understand. */ }
+        });
+        socket.addEventListener('error', accept, { once: true });
+        socket.addEventListener('close', accept, { once: true });
+        signal.addEventListener('abort', accept, { once: true });
+      });
+      signal.removeEventListener('abort', close);
+    } catch { /* No Foundry tab at the moment. */ }
+    await delay(interval, undefined, { signal }).catch(() => {});
+  }
 }
 
 // Serialized into the browser; keep all dependencies in the arguments.
@@ -717,7 +824,8 @@ export async function main(config, args = process.argv.slice(3)) {
       }
     }
   }
-  const stop = () => { stopping = true; signalChildren('SIGTERM'); };
+  const browserLog = new AbortController();
+  const stop = () => { stopping = true; browserLog.abort(); signalChildren('SIGTERM'); };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
   const state = {
@@ -968,6 +1076,7 @@ export async function main(config, args = process.argv.slice(3)) {
         return response.ok && Boolean((await response.json()).webSocketDebuggerUrl);
       } catch { return false; }
     });
+    followBrowser(debugPort, base, browserLog.signal);
     await launchWorld(Boolean(existing), 600000);
     await openWorld();
     if (state.watch) await startWatcher();

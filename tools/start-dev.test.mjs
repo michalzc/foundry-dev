@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { activateModule, buildTracker, controlRequest, controlServer, createWorldRequest, enableBrowserModule, executable, foundryClient, holdsFiles, joinBrowserWorld, joinWorld, lineSplitter, linkPackage, main, plainText, port, readState, reloadBrowser, reloadSession, reportStatus, restartSession, SESSION_SWITCH, SESSION_VARIABLE, shutDownBrowserWorld, shutDownWorld, stateFile, stopStaleSession, waitForBuild, watchPatterns, writeState } from './start-dev.mjs';
+import { activateModule, browserError, browserLines, buildTracker, controlRequest, controlServer, createWorldRequest, enableBrowserModule, executable, followBrowser, foundryClient, holdsFiles, joinBrowserWorld, joinWorld, lineSplitter, linkPackage, main, plainText, port, readState, reloadBrowser, reloadSession, reportStatus, restartSession, SESSION_SWITCH, SESSION_VARIABLE, shutDownBrowserWorld, shutDownWorld, stateFile, stopStaleSession, waitForBuild, watchPatterns, writeState } from './start-dev.mjs';
 
 async function temporary(t) {
   const root = await mkdtemp(join(tmpdir(), 'foundry dev launcher '));
@@ -177,6 +177,10 @@ server.on('upgrade', (req,socket) => {
     for (let i = 0; i < request.length; i++) request[i] ^= mask[i % 4];
     answered = true;
     const message = JSON.parse(request);
+    if (message.method === 'Runtime.enable') {
+      const event = Buffer.from(JSON.stringify({method:'Runtime.consoleAPICalled',params:{type:'error',timestamp:1,args:[{type:'string',value:'x'}]}}));
+      return socket.write(Buffer.concat([Buffer.from([129,event.length]),event]));
+    }
     fs.appendFileSync('events', 'cdp ' + message.method + '\\n');
     let value = {state:'ready',active:true};
     if (message.params.expression?.includes('worldShutdown')) {
@@ -305,6 +309,7 @@ server.listen(port, '127.0.0.1');
     }
     if (child.exitCode === null) child.kill('SIGTERM');
     assert.equal(await exited, 0, output);
+    assert.match(output, /^\[browser\] x$/m);
     assert.equal(await readState(join(root, '.dev', 'start-dev.json')), undefined);
     const stopped = await runNode([join(root, 'tools', 'start-dev.mjs'), configPath, 'status'], statusOptions);
     assert.equal(stopped.code, 2);
@@ -482,6 +487,7 @@ async function cdpFixture(t, game, transientTab = false, evaluate) {
       const mask = buffered.subarray(offset, offset + 4);
       const body = Buffer.from(buffered.subarray(offset + 4, offset + 4 + length));
       buffered = buffered.subarray(offset + 4 + length);
+      if (buffered.length) setImmediate(() => socket.emit('data', Buffer.alloc(0)));
       for (let i = 0; i < body.length; i++) body[i] ^= mask[i % 4];
       const request = JSON.parse(body);
       methods.push(request.method);
@@ -518,7 +524,7 @@ async function cdpFixture(t, game, transientTab = false, evaluate) {
     for (const socket of sockets) socket.destroy();
     await new Promise(resolve => server.close(resolve));
   });
-  return { debugPort: server.address().port, base, methods, requests };
+  return { debugPort: server.address().port, base, methods, requests, sockets };
 }
 
 async function boundedWait(check) {
@@ -886,4 +892,56 @@ test('restart-world refuses stopped and starting sessions and extra arguments', 
   assert.equal(await restartSession(file), 1);
   assert.match(logged.at(-1), /still starting/);
   await assert.rejects(main({}, ['restart-world', '--watch']), /Unknown argument/);
+});
+
+test('browser errors are recognized and formatted', () => {
+  const string = value => ({ type: 'string', value });
+  const logged = (type, ...args) => browserError({ method: 'Runtime.consoleAPICalled', params: { type, args, timestamp: 1 } })?.text;
+  assert.equal(logged('error', string('x')), 'x');
+  assert.equal(logged('warning', string('x')), undefined);
+  assert.equal(logged('log', string('x')), undefined);
+  assert.equal(logged('error', string('%cFoundry%c %s 100%%'), string('color: red'), string(''), string('failed'), { type: 'number', value: 3, description: '3' }), 'Foundry failed 100% 3');
+  assert.equal(logged('error', { type: 'object', subtype: 'null', value: null }, { type: 'undefined' }), 'null undefined');
+  assert.equal(logged('error', { type: 'object', description: 'Object', preview: { overflow: true, properties: [{ name: 'a', value: '1' }] } },
+    { type: 'object', subtype: 'array', description: 'Array(1)', preview: { subtype: 'array', properties: [{ name: '0', value: '2' }] } }), '{a: 1, …} [2]');
+  assert.equal(logged('error', { type: 'object', subtype: 'error', description: 'Error: x\n    at f', preview: { properties: [] } }), 'Error: x\n    at f');
+  assert.equal(logged('assert', string('y')), 'Assertion failed: y');
+  const thrown = exceptionDetails => browserError({ method: 'Runtime.exceptionThrown', params: { timestamp: 1, exceptionDetails } }).text;
+  assert.equal(thrown({ text: 'Uncaught', exception: { type: 'object', subtype: 'error', description: 'Error: x\n    at f' }, url: 'u', lineNumber: 1 }), 'Uncaught Error: x\n    at f');
+  assert.equal(thrown({ text: 'Uncaught (in promise)', exception: string('x'), url: 'u', lineNumber: 1 }), 'Uncaught (in promise) x (u:2)');
+  const entry = level => browserError({ method: 'Log.entryAdded', params: { entry: { level, text: 'Failed to load resource', url: 'u', timestamp: 1 } } })?.text;
+  assert.equal(entry('error'), 'Failed to load resource (u)');
+  assert.equal(entry('warning'), undefined);
+  assert.equal(browserError({ id: 1, result: {} }), undefined);
+  assert.equal(browserLines('a\nb'), '[browser] a\n[browser] b');
+  assert.equal(browserLines('a\n'.repeat(30)).split('\n').length, 13);
+  assert.ok(browserLines('a'.repeat(5000)).length < 2100);
+});
+
+test('browser log follows the tab, reconnects without repeating messages, and stops when aborted', async t => {
+  const { debugPort, base, methods, sockets } = await cdpFixture(t, undefined, true);
+  const printed = [];
+  const controller = new AbortController();
+  const following = followBrowser(debugPort, base, controller.signal, { print: line => printed.push(line), interval: 10 });
+  async function until(check) {
+    for (let i = 0; i < 200 && !check(); i++) await delay(10);
+    assert.ok(check(), JSON.stringify({ methods, printed }));
+  }
+  function send(text, timestamp) {
+    const event = Buffer.from(JSON.stringify({ method: 'Log.entryAdded', params: { entry: { level: 'error', text, timestamp } } }));
+    for (const socket of sockets) socket.write(Buffer.concat([Buffer.from([129, event.length]), event]));
+  }
+  await until(() => methods.length === 2);
+  assert.deepEqual(methods, ['Runtime.enable', 'Log.enable']);
+  send('first', 1);
+  await until(() => printed.length === 1);
+  for (const socket of sockets) socket.destroy();
+  await until(() => methods.length === 4);
+  // A new connection replays the earlier message.
+  send('first', 1);
+  send('second', 2);
+  await until(() => printed.length === 2);
+  assert.deepEqual(printed, ['[browser] first', '[browser] second']);
+  controller.abort();
+  await following;
 });
