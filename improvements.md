@@ -63,8 +63,9 @@ Problems found during the check, outside this task:
 
 **Done when** `start-dev reload` straight after a file edit reloads only after the rebuild, and fails with the build error when the rebuild fails.
 
-**Status.** Done (2026-12-05), uncommitted: `development.watchReady = { start; ok; error; }` (regular expressions; defaults `build started`, `built in` and `Build failed with|error during build`, from Vite 8's watch output) and `start-dev reload`. The state file's `build` gained `started`, and `error` for a failed watch build. `reload` waits one second for the watcher to notice the edit, then until no build runs; it fails with the error if the latest build failed, and otherwise reloads with `ignoreCache`, waits for the new page (a marker on the old page tells them apart), and with `joined` waits for `game.ready` as that user. Exit codes: 0 reloaded, 1 build failed, still starting or no `--watch`, 2 not running. Tests cover the tracker, the wait, the refusals, the CDP reload, and a fake watcher in the session test; `nix flake check` passes.
+**Status.** Done (2026-12-05, `de5a409`): `development.watchReady = { start; ok; error; }` (regular expressions; defaults `build started`, `built in` and `Build failed with|error during build`, from Vite 8's watch output) and `start-dev reload`. The state file's `build` gained `started`, and `error` for a failed watch build. `reload` waits one second for the watcher to notice the edit, then until no build runs; it fails with the error if the latest build failed, and otherwise reloads with `ignoreCache`, waits for the new page (a marker on the old page tells them apart), and with `joined` waits for `game.ready` as that user. Exit codes: 0 reloaded, 1 build failed, still starting or no `--watch`, 2 not running. Tests cover the tracker, the wait, the refusals, the CDP reload, and a fake watcher in the session test; `nix flake check` passes.
 Checked in Mythras NG (Foundry 14.370, Vite 8.1.5) by running the working tree's `start-dev.mjs` with the project's config: after `touch src/mythras.ts`, the rebuild started 1 ms later and finished 105 ms later, and `reload` reloaded after it and returned once `game.ready` was true (2 s in all). A failing build was not tried there, since that needs a broken source edit; Vite 8's real error output, captured in a scratch project and replayed through the tracker, gave the whole `Build failed with 1 error:` message. Rollup-based Vite (7 and older) most likely prints watch errors without a fixed prefix (not checked), so it would need its own `error` pattern; without a match, `reload` waits until its five-minute timeout.
+*Verified (2026-12-07, Mythras NG, `de5a409`, Foundry 14.370):* `reload` right after an edit exited 0 with the new code live. TypeScript syntax, unresolved import and SCSS errors each made it exit 1 with the build error and without reloading the tab, and it worked again once the error was fixed. The limitations found are task 8.
 
 ## 4. Turn off UPnP
 
@@ -103,3 +104,13 @@ Foundry and Chromium keep running, and the tab keeps its id. The running instanc
 **Task.** Add `--headless` (or `CHROMIUM_HEADLESS=1`), which passes `--headless=new` and a fixed `--window-size`, for example `1400,900`. Keep the visible window as the default for manual work. The license prompt and manual setup still need a visible window, so in headless mode `start-dev` should fail with a clear message when it reaches either one, instead of waiting.
 
 **Done when** `start-dev --headless --join` reaches `World ready:` with no window, and the MCP can screenshot the tab.
+
+## 8. Fix the limitations of `start-dev reload`
+
+**Problem.** Verifying task 3 found two limitations:
+- **Possible stale reload.** `reload` gives the watcher one second to notice an edit. Vite was always well within that in Mythras NG, but a slower watcher could miss it, and `reload` would then load the old bundle and still exit 0.
+- **Noisy SCSS errors.** The reported error is correct, but a Sass stack trace fills the rest of its 40 lines.
+
+**Task.** Make the wait for the watcher configurable per project, for example in `development.watchReady`, keeping one second as the default. Leave stack trace lines out of the recorded build error.
+
+**Done when** a project with a slow watcher can set a longer wait, and an SCSS error is reported without its stack trace.
