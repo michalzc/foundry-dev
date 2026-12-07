@@ -121,16 +121,18 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const manifest = path.join(process.env.FOUNDRY_DATA_PATH, 'Data/worlds/example-world/world.json');
-let active = Boolean(process.env.FOUNDRY_WORLD) && fs.existsSync(manifest);
+const needs = name => fs.existsSync('needs-' + name);
+let active = Boolean(process.env.FOUNDRY_WORLD) && fs.existsSync(manifest) && !needs('license') && !needs('auth');
 fs.appendFileSync('events', 'foundry:' + process.pid + '\\n');
 fs.writeFileSync('foundry-args', JSON.stringify(process.argv.slice(2)));
 const server = http.createServer(async (req, res) => {
   if (req.url === '/api/status' && fs.existsSync('broken-status')) { res.writeHead(500); return res.end(); }
   if (req.url === '/api/status') return res.end(JSON.stringify({active, world: 'example-world', system: 'example-system'}));
-  if (req.url === '/') { res.writeHead(302, {Location: active ? '/join' : '/setup'}); return res.end(); }
+  if (req.url === '/') { res.writeHead(302, {Location: needs('license') ? '/license' : active ? '/join' : '/setup'}); return res.end(); }
   if (req.method === 'POST' && req.headers.origin !== 'http://' + req.headers.host) {
     res.writeHead(400); return res.end(JSON.stringify({error: 'The request could not be processed.'}));
   }
+  if (req.method === 'POST' && needs('auth')) { res.writeHead(403); return res.end('{}'); }
   let body = ''; for await (const chunk of req) body += chunk;
   const data = JSON.parse(body);
   fs.appendFileSync('events', data.action + '\\n');
@@ -194,7 +196,7 @@ server.on('upgrade', (req,socket) => {
 server.listen(port, '127.0.0.1');
 `);
   for (let run = 0; run < 2; run++) {
-    const child = spawn(process.execPath, [join(root, 'tools', 'start-dev.mjs'), configPath, ...(run === 0 ? ['--watch', '--join'] : [])], {
+    const child = spawn(process.execPath, [join(root, 'tools', 'start-dev.mjs'), configPath, ...(run === 0 ? ['--watch', '--join', '--headless'] : [])], {
       cwd: tmpdir(),
       env: { ...process.env, PATH: join(root, 'bin'), CHROMIUM_BIN: '', FOUNDRY_WORLD: '',
         FOUNDRY_PORT: String(await unusedPort()), CHROMIUM_DEBUG_PORT: String(await unusedPort()),
@@ -210,6 +212,8 @@ server.listen(port, '127.0.0.1');
     while (!output.includes('World ready:') && child.exitCode === null && Date.now() < deadline) await delay(50);
     assert.match(output, /World ready:/);
     assert.equal(/joined as Gamemaster/.test(output), run === 0, output);
+    const browserArgs = JSON.parse(await readFile(join(root, 'browser-args'), 'utf8'));
+    for (const name of ['--headless=new', '--window-size=1400,900']) assert.equal(browserArgs.includes(name), run === 0);
     const statusOptions = { cwd: tmpdir(), env: { ...process.env, PATH: join(root, 'bin') } };
     const status = await runNode([join(root, 'tools', 'start-dev.mjs'), configPath, 'status'], statusOptions);
     assert.equal(status.code, 0, status.stderr);
@@ -358,6 +362,16 @@ server.listen(port, '127.0.0.1');
   failed.stderr.on('data', data => { failureOutput += data; });
   assert.equal(await new Promise(resolve => failed.once('exit', resolve)), 1);
   assert.match(failureOutput, /broken-chromium exited/);
+  // Headless sessions fail where a visible one would wait for the user.
+  for (const [need, message] of [['license', /license.*without headless mode/], ['auth', /Set FOUNDRY_ADMIN_PASSWORD, or run start-dev without headless mode/]]) {
+    await writeFile(join(root, `needs-${need}`), '');
+    const refused = await runNode([join(root, 'tools', 'start-dev.mjs'), configPath, '--join'], { cwd: tmpdir(), timeout: 10000,
+      env: { ...sessionEnv, CHROMIUM_HEADLESS: '1', FOUNDRY_ADMIN_PASSWORD: '' } });
+    await rm(join(root, `needs-${need}`));
+    assert.equal(refused.code, 1, refused.stderr);
+    assert.match(refused.stderr, message);
+    assert.ok(JSON.parse(await readFile(join(root, 'browser-args'), 'utf8')).includes('--headless=new'));
+  }
   const events = await readFile(join(root, 'events'), 'utf8');
   assert.equal(events.split('createWorld').length - 1, 1);
   assert.equal(events.split('launchWorld').length - 1, 2);
@@ -708,6 +722,10 @@ test('status rejects extra arguments', async () => {
 
 test('start-dev rejects an empty --join user before starting processes', async () => {
   await assert.rejects(main({ foundryVersion: '14.368' }, ['--join=']), /requires a user name/);
+});
+
+test('headless module sessions require a user to join as', async () => {
+  await assert.rejects(main({ foundryVersion: '14.368', packageType: 'module' }, ['--headless']), /needs --join or autoJoin/);
 });
 
 test('automatic setup rejects unsupported Foundry generations before starting processes', async () => {

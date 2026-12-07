@@ -741,9 +741,11 @@ export async function enableBrowserModule(debugPort, base, config, waitFor, join
   }, 600000);
 }
 
+const HEADLESS_SWITCHES = ['--headless=new', '--window-size=1400,900'];
+
 export async function main(config, args = process.argv.slice(3)) {
   if (args.includes('--help')) {
-    console.log('Usage: start-dev [--watch] [--join[=<user>]]\n       start-dev status\n       start-dev reload\n       start-dev restart-world\nEnvironment: CHROMIUM_BIN, CHROMIUM_DEBUG_PORT, FOUNDRY_WORLD, FOUNDRY_PORT, FOUNDRY_DATA_PATH\nOptional setup credentials: FOUNDRY_ADMIN_USERNAME, FOUNDRY_ADMIN_PASSWORD');
+    console.log('Usage: start-dev [--watch] [--join[=<user>]] [--headless]\n       start-dev status\n       start-dev reload\n       start-dev restart-world\nEnvironment: CHROMIUM_BIN, CHROMIUM_DEBUG_PORT, CHROMIUM_HEADLESS, FOUNDRY_WORLD, FOUNDRY_PORT, FOUNDRY_DATA_PATH\nOptional setup credentials: FOUNDRY_ADMIN_USERNAME, FOUNDRY_ADMIN_PASSWORD');
     return;
   }
   if (args[0] === 'status') {
@@ -758,7 +760,7 @@ export async function main(config, args = process.argv.slice(3)) {
     if (args.length > 1) throw new Error('Unknown argument. Use --help.');
     return restartSession(stateFile(await repositoryRoot(config.git), config.browserProfile));
   }
-  if (args.some(arg => arg !== '--watch' && arg !== '--join' && !arg.startsWith('--join='))) {
+  if (args.some(arg => !['--watch', '--join', '--headless'].includes(arg) && !arg.startsWith('--join='))) {
     throw new Error('Unknown argument. Use --help.');
   }
   const joinArgument = args.findLast(arg => arg === '--join' || arg.startsWith('--join='));
@@ -767,8 +769,12 @@ export async function main(config, args = process.argv.slice(3)) {
   if (joinUser === '') throw new Error('--join requires a user name.');
   const major = generation(config.foundryVersion);
   const patterns = watchPatterns(config.watchReady);
-  const ROOT = await repositoryRoot(config.git);
   const env = process.env;
+  const headless = args.includes('--headless') || env.CHROMIUM_HEADLESS === '1';
+  if (headless && config.packageType === 'module' && !joinUser) {
+    throw new Error('Headless mode needs --join or autoJoin for modules: a GM must be logged in to enable them.');
+  }
+  const ROOT = await repositoryRoot(config.git);
   const chromium = await executable(env.CHROMIUM_BIN ? [env.CHROMIUM_BIN] : ['chromium', 'chromium-browser']);
   const launcher = await executable([config.foundryLauncher]);
   const foundryPort = port(env.FOUNDRY_PORT, config.port);
@@ -908,6 +914,7 @@ export async function main(config, args = process.argv.slice(3)) {
       const location = home.headers.get('location');
       if (location === '/join' || location === '/game') return false;
       if (location === '/license') {
+        if (headless) throw new Error('Foundry needs its license entered or accepted. Run start-dev once without headless mode.');
         if (prompted !== 'license') console.log('Accept the Foundry license in Chromium to continue.');
         prompted = 'license';
         return false;
@@ -921,6 +928,7 @@ export async function main(config, args = process.argv.slice(3)) {
         ? ['/setup', { action: 'launchWorld', world }]
         : createWorldRequest(major, world, config.worldTitle, config.worldSystem)));
       if (response.status === 401 || response.status === 403) {
+        if (headless) throw new Error(`Administrator authentication required to set up ${world}. Set FOUNDRY_ADMIN_PASSWORD, or run start-dev without headless mode.`);
         if (prompted !== 'auth') console.log(`Administrator authentication required. Create/launch ${world} in Chromium, or restart with FOUNDRY_ADMIN_PASSWORD set.`);
         prompted = 'auth';
         needsManualSetup = true;
@@ -1068,7 +1076,8 @@ export async function main(config, args = process.argv.slice(3)) {
     });
     start(chromium, [
       `--remote-debugging-port=${debugPort}`, '--remote-debugging-address=127.0.0.1',
-      `--user-data-dir=${profile}`, '--no-first-run', `${SESSION_SWITCH}=${session}`, base,
+      `--user-data-dir=${profile}`, '--no-first-run',
+      ...(headless ? HEADLESS_SWITCHES : []), `${SESSION_SWITCH}=${session}`, base,
     ]);
     await waitFor(async () => {
       try {

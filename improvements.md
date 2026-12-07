@@ -112,13 +112,15 @@ Tests cover both fixes.
 - **Crashed tab.** When the tab's renderer crashes, no `[browser]` line appears, and `reload` fails with only "Browser command timed out." `followBrowser` does not handle `Inspector.targetCrashed`.
 - **Switching tabs** (found by reading the code). After `followBrowser` moves to another open Foundry tab, errors that tab logged before the last printed one are skipped, because the "seen" time is shared between tabs.
 
-## 7. Optional headless Chromium
+## 7. Optional headless Chromium — done
 
 **Problem.** An agent's run opens a visible Chromium window on the user's desktop. The agent's instructions need a rule not to resize it (use the MCP's `emulate` instead of `resize_page`).
 
 **Task.** Add `--headless` (or `CHROMIUM_HEADLESS=1`), which passes `--headless=new` and a fixed `--window-size`, for example `1400,900`. Keep the visible window as the default for manual work. The license prompt and manual setup still need a visible window, so in headless mode `start-dev` should fail with a clear message when it reaches either one, instead of waiting.
 
 **Done when** `start-dev --headless --join` reaches `World ready:` with no window, and the MCP can screenshot the tab.
+
+**Status.** Done (2026-12-07, uncommitted): `start-dev --headless` or `CHROMIUM_HEADLESS=1` passes `--headless=new --window-size=1400,900`. In headless mode `start-dev` exits 1 when Foundry needs its license or administrator authentication, and refuses a module project without `--join` or `autoJoin`, since that waits for a GM login. Checked in Mythras NG (Foundry 14.370): `--headless --join --watch` reached ready with no window, the MCP took a screenshot (page 1400×813, WebGL 2 working), and `reload` and `restart-world` worked. Foundry 13 was not run.
 
 ## 8. Fix the limitations of `start-dev reload`
 

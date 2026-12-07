@@ -174,6 +174,7 @@ start-dev
 start-dev --watch
 start-dev --join              # join as autoJoin, or Gamemaster
 start-dev --join="Game Master"
+start-dev --headless --join   # no Chromium window
 # Outside the shell:
 nix run .#start-dev
 nix run .#start-dev -- --watch
@@ -199,6 +200,7 @@ preserved and cause an error. Automatic setup supports Foundry 13 and 14; use
 | `FOUNDRY_DATA_PATH` | `foundryvtt-data` at the Git root |
 | `CHROMIUM_BIN` | Host `chromium` or `chromium-browser` |
 | `CHROMIUM_DEBUG_PORT` | `development.debugPort` |
+| `CHROMIUM_HEADLESS` | Unset; `1` is the same as `--headless` |
 
 Relative data paths for `start-dev` resolve against the Git root. This differs
 from `start-foundry`, which resolves explicit relative overrides against the
@@ -216,6 +218,12 @@ With `--join` or `autoJoin`, the launcher selects that user on Chromium's join
 screen, submits it, and prints `World ready:` only once `game.ready` is true in
 the Foundry tab as that user. The user must exist and have no password; the
 launcher waits up to two minutes. Without it, login remains interactive.
+
+With `--headless` or `CHROMIUM_HEADLESS=1`, Chromium runs headless, with a
+1400×900 window size (the page itself is a little shorter); debugging tools can still drive and screenshot the tab. Nobody can
+answer a prompt there, so `start-dev` exits 1 with a message if Foundry needs its
+license entered or accepted, or administrator authentication without
+`FOUNDRY_ADMIN_PASSWORD`. Module projects also need `--join` or `autoJoin`.
 
 For modules, install the configured world system and required modules first.
 Join the world as GM in Chromium when prompted, or use `--join` with a GM user.
