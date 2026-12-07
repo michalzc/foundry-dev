@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
-import { access, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { constants, existsSync } from 'node:fs';
 import net from 'node:net';
 import { delimiter, dirname, join, resolve } from 'node:path';
@@ -81,6 +81,63 @@ export async function writeState(file, state) {
   const temporary = `${file}.${process.pid}.tmp`;
   await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`);
   await rename(temporary, file);
+}
+
+// The running session's control socket, next to its state file.
+export function controlPath(file) {
+  return join(dirname(file), 'start-dev.sock');
+}
+
+// Unix socket paths are limited to 103 bytes on macOS and 107 on Linux.
+const SOCKET_PATH_LENGTH = 103;
+
+// Answers one command per connection with one JSON line, { ok, message }.
+export async function controlServer(path, handle) {
+  if (Buffer.byteLength(path) > SOCKET_PATH_LENGTH) throw new Error(`Socket path too long: ${path}`);
+  await rm(path, { force: true });
+  const sockets = new Set();
+  const server = net.createServer(socket => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    // A client that goes away does not cancel its command.
+    socket.on('error', () => {});
+    socket.setEncoding('utf8');
+    let answered = false;
+    const lines = lineSplitter(async line => {
+      if (answered) return;
+      answered = true;
+      let answer;
+      try { answer = { ok: true, message: await handle(line) }; }
+      catch (error) { answer = { ok: false, message: error.message }; }
+      socket.end(`${JSON.stringify(answer)}\n`);
+    });
+    socket.on('data', lines.write);
+  });
+  await new Promise((accept, reject) => {
+    server.once('error', reject);
+    server.listen(path, accept);
+  });
+  return {
+    async close() {
+      const closed = new Promise(accept => server.close(accept));
+      for (const socket of sockets) socket.destroy();
+      await closed;
+    },
+  };
+}
+
+export function controlRequest(path, command) {
+  return new Promise((accept, reject) => {
+    let answer = '';
+    const socket = net.connect(path, () => socket.write(`${command}\n`));
+    socket.setEncoding('utf8');
+    socket.on('data', chunk => { answer += chunk; });
+    socket.on('error', error => reject(new Error(`Cannot reach the running start-dev: ${error.message}`)));
+    socket.on('close', () => {
+      try { accept(JSON.parse(answer)); }
+      catch { reject(new Error('start-dev stopped before it answered.')); }
+    });
+  });
 }
 
 function live(state) {
@@ -246,6 +303,24 @@ export function buildTracker(patterns, publish, { quiet = 250, now = () => new D
   };
 }
 
+// Whether the process has files open in one of the directories; false where
+// /proc does not exist.
+export async function holdsFiles(pid, directories) {
+  let names;
+  try { names = await readdir(`/proc/${pid}/fd`); } catch { return false; }
+  const prefixes = [];
+  for (const directory of directories) {
+    try { prefixes.push(`${await realpath(directory)}/`); } catch { /* Not created yet. */ }
+  }
+  for (const name of names) {
+    try {
+      const target = await readlink(`/proc/${pid}/fd/${name}`);
+      if (prefixes.some(prefix => target.startsWith(prefix))) return true;
+    } catch { /* Closed meanwhile. */ }
+  }
+  return false;
+}
+
 async function freePort(number) {
   const server = net.createServer();
   await new Promise((accept, reject) => {
@@ -384,6 +459,39 @@ export function joinWorld(user, page, clientGame) {
   return { state: 'joining' };
 }
 
+// Serialized into the browser; keep all dependencies in the arguments. Only a GM's
+// session may return the world to Setup.
+export async function shutDownWorld(clientGame, send) {
+  if (!clientGame?.ready || !clientGame.user?.isGM) return { state: 'login' };
+  const response = await send('/setup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    // Foundry 14 reads action; 13 reads shutdown.
+    body: JSON.stringify({ action: 'worldShutdown', shutdown: true }),
+    redirect: 'manual',
+  });
+  return { state: 'sent', status: response.status };
+}
+
+// Returns false if no GM is logged in to the Foundry tab.
+export async function shutDownBrowserWorld(debugPort, base) {
+  const expression = `(${shutDownWorld.toString()})(typeof game === 'undefined' ? undefined : game, (...args) => fetch(...args))`;
+  let result;
+  try {
+    result = await browserCall(debugPort, base, 'Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+  } catch (error) {
+    // The shutdown navigates the tab, perhaps before the answer arrives.
+    if (/Execution context was destroyed|Inspected target navigated/.test(error.message)) return true;
+    throw error;
+  }
+  if (result.exceptionDetails) {
+    throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+  }
+  const value = result.result?.value;
+  if (value?.status >= 400) throw new Error(`Foundry refused to return the world to Setup (HTTP ${value.status}).`);
+  return value?.state === 'sent';
+}
+
 function retryable(error) {
   return /Execution context was destroyed|Cannot find context|Foundry tab not found/.test(error.message);
 }
@@ -460,7 +568,7 @@ export async function reloadSession(file, options = {}) {
     return 2;
   }
   if (state.ready !== true) {
-    console.error('start-dev is still starting. Wait for start-dev status first.');
+    console.error('start-dev is still starting, or its world is not running after restart-world. See start-dev status.');
     return 1;
   }
   if (!state.watch) {
@@ -476,6 +584,22 @@ export async function reloadSession(file, options = {}) {
     (check, timeout) => poll(check, timeout, 'Timed out waiting for the Foundry tab to reload.', 250));
   console.log(`Reloaded ${state.base}${build?.at ? ` after the build finished at ${build.at}` : ''}.`);
   return 0;
+}
+
+// Exit codes: 0 restarted, 1 the restart failed, 2 not running.
+export async function restartSession(file) {
+  const state = await readState(file);
+  if (!live(state)) {
+    console.error(state ? `Stale state file: process ${state.pid} is not running.` : `start-dev is not running: ${file} does not exist.`);
+    return 2;
+  }
+  if (!state.control) {
+    console.error('start-dev is still starting, or has no control socket. See its output.');
+    return 1;
+  }
+  const answer = await controlRequest(state.control, 'restart-world');
+  (answer.ok ? console.log : console.error)(answer.message);
+  return answer.ok ? 0 : 1;
 }
 
 export async function enableBrowserModule(debugPort, base, config, waitFor, joined = false) {
@@ -512,7 +636,7 @@ export async function enableBrowserModule(debugPort, base, config, waitFor, join
 
 export async function main(config, args = process.argv.slice(3)) {
   if (args.includes('--help')) {
-    console.log('Usage: start-dev [--watch] [--join[=<user>]]\n       start-dev status\n       start-dev reload\nEnvironment: CHROMIUM_BIN, CHROMIUM_DEBUG_PORT, FOUNDRY_WORLD, FOUNDRY_PORT, FOUNDRY_DATA_PATH\nOptional setup credentials: FOUNDRY_ADMIN_USERNAME, FOUNDRY_ADMIN_PASSWORD');
+    console.log('Usage: start-dev [--watch] [--join[=<user>]]\n       start-dev status\n       start-dev reload\n       start-dev restart-world\nEnvironment: CHROMIUM_BIN, CHROMIUM_DEBUG_PORT, FOUNDRY_WORLD, FOUNDRY_PORT, FOUNDRY_DATA_PATH\nOptional setup credentials: FOUNDRY_ADMIN_USERNAME, FOUNDRY_ADMIN_PASSWORD');
     return;
   }
   if (args[0] === 'status') {
@@ -522,6 +646,10 @@ export async function main(config, args = process.argv.slice(3)) {
   if (args[0] === 'reload') {
     if (args.length > 1) throw new Error('Unknown argument. Use --help.');
     return reloadSession(stateFile(await repositoryRoot(config.git), config.browserProfile));
+  }
+  if (args[0] === 'restart-world') {
+    if (args.length > 1) throw new Error('Unknown argument. Use --help.');
+    return restartSession(stateFile(await repositoryRoot(config.git), config.browserProfile));
   }
   if (args.some(arg => arg !== '--watch' && arg !== '--join' && !arg.startsWith('--join='))) {
     throw new Error('Unknown argument. Use --help.');
@@ -542,6 +670,7 @@ export async function main(config, args = process.argv.slice(3)) {
   const world = env.FOUNDRY_WORLD || config.worldId;
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(world)) throw new Error('FOUNDRY_WORLD must be a lowercase slug.');
   const dataPath = resolve(ROOT, env.FOUNDRY_DATA_PATH || 'foundryvtt-data');
+  const manifest = join(dataPath, 'Data', 'worlds', world, 'world.json');
   const profile = resolve(ROOT, config.browserProfile);
   const base = `http://127.0.0.1:${foundryPort}`;
   const request = foundryClient(base);
@@ -554,6 +683,8 @@ export async function main(config, args = process.argv.slice(3)) {
   await freePort(debugPort);
   const children = new Set();
   const groups = new Set();
+  // Children stopped on purpose while the session goes on.
+  const retired = new Set();
   let stopping = false;
   let failure;
   const session = randomUUID();
@@ -561,6 +692,8 @@ export async function main(config, args = process.argv.slice(3)) {
   delete childEnv.FOUNDRY_ADMIN_PASSWORD;
   delete childEnv.FOUNDRY_ADMIN_USERNAME;
   function start(command, args, extraEnv = {}, required = true, stdio = 'inherit') {
+    // A restart-world still in progress must not start anything during shutdown.
+    if (stopping) throw new Error('start-dev is stopping.');
     const child = spawn(command, args, { cwd: ROOT, env: { ...childEnv, ...extraEnv }, stdio, detached: true });
     children.add(child);
     child.on('spawn', () => {
@@ -571,7 +704,7 @@ export async function main(config, args = process.argv.slice(3)) {
     child.on('exit', (code, signal) => {
       children.delete(child);
       if (!required) groups.delete(child.pid);
-      if (required && !stopping) failure = new Error(`${command} exited (${signal || code}).`);
+      if (required && !stopping && !retired.has(child)) failure = new Error(`${command} exited (${signal || code}).`);
     });
     return child;
   }
@@ -589,7 +722,7 @@ export async function main(config, args = process.argv.slice(3)) {
   process.on('SIGTERM', stop);
   const state = {
     pid: process.pid, base, debugPort, world, watch: args.includes('--watch'),
-    ready: false, joined: null, build: null, session, groups: [],
+    ready: false, joined: null, build: null, session, groups: [], control: null,
   };
   let ownsState = false;
   let finished = false;
@@ -612,50 +745,44 @@ export async function main(config, args = process.argv.slice(3)) {
     }
     throw new Error('Startup cancelled.');
   }
-  try {
-    await updateState({});
-    let existing;
-    const manifest = join(dataPath, 'Data', 'worlds', world, 'world.json');
-    try { existing = JSON.parse(await readFile(manifest, 'utf8')); }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
-    if (existing && (existing.id !== world || existing.system !== config.worldSystem)) {
-      throw new Error(`World ${world} does not match the configured development world.`);
+  const PIPED = ['inherit', 'pipe', 'pipe'];
+  // Piped children are still echoed, in colour when start-dev runs in a terminal.
+  const colour = process.stdout.isTTY && env.FORCE_COLOR === undefined && env.NO_COLOR === undefined ? { FORCE_COLOR: '1' } : {};
+  function echo(child, onLine, onEnd = () => {}) {
+    for (const [stream, output] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
+      const lines = lineSplitter(onLine);
+      stream.setEncoding('utf8');
+      stream.on('data', chunk => { output.write(chunk); lines.write(chunk); });
+      stream.on('end', () => { lines.end(); onEnd(); });
     }
-    // Build before Foundry opens any compendium databases.
+  }
+  // Returns whether the build succeeded. `capture` keeps the end of a failed
+  // build's output as its error.
+  async function runBuild(capture = false) {
     const started = new Date().toISOString();
     await updateState({ build: { started, at: null, ok: null } });
-    const build = start(await executable([config.buildCommand[0]]), config.buildCommand.slice(1), {}, false);
-    const buildCode = await new Promise((accept, reject) => {
+    const build = start(await executable([config.buildCommand[0]]), config.buildCommand.slice(1),
+      capture ? colour : {}, false, capture ? PIPED : 'inherit');
+    const tail = [];
+    if (capture) echo(build, line => {
+      tail.push(plainText(line));
+      if (tail.length > ERROR_LINES) tail.shift();
+    });
+    const closed = new Promise(accept => build.once('close', accept));
+    const code = await new Promise((accept, reject) => {
       build.once('exit', accept);
       build.once('error', reject);
     });
-    await updateState({ build: { started, at: new Date().toISOString(), ok: buildCode === 0 } });
-    if (buildCode !== 0 || stopping) throw new Error('Build failed or was cancelled.');
-    await linkPackage(dataPath, resolve(ROOT, config.outputDirectory), config.packageType, config.packageId);
-    await mkdir(profile, { recursive: true });
-    // A missing requested world leaves Foundry in setup. Always override a
-    // persisted default world: an empty --world value does not clear it in v14.
-    // Without IP discovery, clients that join before the external IP lookup
-    // finishes no longer fail to load (Foundry 14 getInvitationLinks).
-    start(launcher, [`--world=${world}`, '--noipdiscovery'], {
-      FOUNDRY_WORLD: world,
-    });
-    await waitFor(async () => {
-      try { return (await request('/')).status < 400; }
-      catch { return false; }
-    });
-    start(chromium, [
-      `--remote-debugging-port=${debugPort}`, '--remote-debugging-address=127.0.0.1',
-      `--user-data-dir=${profile}`, '--no-first-run', `${SESSION_SWITCH}=${session}`, base,
-    ]);
-    await waitFor(async () => {
-      try {
-        const response = await fetch(`http://127.0.0.1:${debugPort}/json/version`, { signal: AbortSignal.timeout(2000) });
-        return response.ok && Boolean((await response.json()).webSocketDebuggerUrl);
-      } catch { return false; }
-    });
+    // Collect the last output, unless a background process keeps the pipes open.
+    if (capture) await Promise.race([closed, delay(1000)]);
+    const ok = code === 0;
+    const error = tail.join('\n').trim().slice(-ERROR_LENGTH);
+    await updateState({ build: { started, at: new Date().toISOString(), ok, ...(capture && !ok ? { error } : {}) }, groups: [...groups] });
+    return ok;
+  }
+  // Creates the world if it does not exist, launches it and waits until it is active.
+  async function launchWorld(created, timeout, timeoutMessage) {
     let prompted = '';
-    let created = Boolean(existing);
     let launched = false;
     let needsManualSetup = false;
     let authenticated = false;
@@ -697,27 +824,150 @@ export async function main(config, args = process.argv.slice(3)) {
       if (created) launched = true;
       created = true;
       return false;
-    }, 600000);
+    }, timeout, timeoutMessage);
+  }
+  // Opens the active world in the Foundry tab, joined and with the module enabled as configured.
+  async function openWorld() {
     await browserCall(debugPort, base, 'Page.navigate', { url: `${base}/join` });
     if (joinUser) await joinBrowserWorld(debugPort, base, joinUser, (check, timeout) => waitFor(check, timeout,
       `Timed out joining as ${joinUser}. The user must exist and have no password.`));
     if (config.packageType === 'module') await enableBrowserModule(debugPort, base, {
       worldId: world, worldSystem: config.worldSystem, packageId: config.packageId,
     }, (check, timeout) => waitFor(check, timeout, 'Timed out waiting for GM login and module activation.'), Boolean(joinUser));
-    if (args.includes('--watch')) {
-      // Piped, so each build's result reaches the state file; the output is
-      // still echoed, in colour when start-dev runs in a terminal.
-      const colour = process.stdout.isTTY && env.FORCE_COLOR === undefined && env.NO_COLOR === undefined ? { FORCE_COLOR: '1' } : {};
-      const watcher = start(await executable([config.watchCommand[0]]), config.watchCommand.slice(1), colour, true, ['inherit', 'pipe', 'pipe']);
-      const tracker = buildTracker(patterns, build => updateState({ build }).catch(error => { failure = error; }));
-      for (const [stream, output] of [[watcher.stdout, process.stdout], [watcher.stderr, process.stderr]]) {
-        const lines = lineSplitter(tracker.line);
-        stream.setEncoding('utf8');
-        stream.on('data', chunk => { output.write(chunk); lines.write(chunk); });
-        stream.on('end', () => { lines.end(); tracker.close(); });
-      }
+  }
+  let watcher;
+  async function startWatcher() {
+    // Piped, so each build's result reaches the state file.
+    const child = start(await executable([config.watchCommand[0]]), config.watchCommand.slice(1), colour, true, PIPED);
+    watcher = child;
+    const tracker = buildTracker(patterns, build => {
+      if (!retired.has(child)) updateState({ build }).catch(error => { failure = error; });
+    });
+    echo(child, tracker.line, tracker.close);
+  }
+  async function stopWatcher() {
+    if (!watcher) return;
+    const { pid } = watcher;
+    retired.add(watcher);
+    watcher = undefined;
+    const signal = name => { try { process.kill(-pid, name); } catch { /* Already gone. */ } };
+    signal('SIGTERM');
+    const deadline = Date.now() + 5000;
+    while (groupRunning(pid) && Date.now() < deadline) await delay(50);
+    signal('SIGKILL');
+    groups.delete(pid);
+    await updateState({ groups: [...groups] });
+  }
+  let foundry;
+  async function worldActive() {
+    const response = await request('/api/status');
+    if (!response.ok) throw new Error('Foundry status endpoint failed.');
+    return (await response.json()).active;
+  }
+  async function closeWorld() {
+    let sent = await shutDownBrowserWorld(debugPort, base);
+    if (!sent && joinUser) {
+      await browserCall(debugPort, base, 'Page.navigate', { url: `${base}/join` });
+      await joinBrowserWorld(debugPort, base, joinUser, (check, timeout) => waitFor(check, timeout,
+        `Timed out joining as ${joinUser}. The user must exist and have no password.`));
+      sent = await shutDownBrowserWorld(debugPort, base);
     }
-    await updateState({ ready: true, joined: joinUser || null });
+    if (!sent) throw new Error('Only a GM can restart the world. Join as GM in Chromium, or start start-dev with --join and a GM user.');
+    await waitFor(async () => !(await worldActive()), 30000, 'Timed out returning the world to Setup.');
+    // Leave the closed world's page before its own delayed redirect.
+    await browserCall(debugPort, base, 'Page.navigate', { url: `${base}/setup` });
+    // Foundry reports the world inactive before it has closed its databases.
+    await delay(1000);
+    await waitFor(async () => !(await holdsFiles(foundry.pid, [resolve(ROOT, config.outputDirectory), dirname(manifest)])),
+      30000, 'Timed out waiting for Foundry to close the world databases.');
+  }
+  let restarting = false;
+  async function restartWorld() {
+    if (restarting) throw new Error('The world is already restarting.');
+    restarting = true;
+    const before = { ready: state.ready, joined: state.joined };
+    try {
+      console.log('Restarting the development world.');
+      await updateState({ ready: false, joined: null });
+      // After a failed restart the world is still in Setup.
+      if (await worldActive()) {
+        try { await closeWorld(); }
+        catch (error) {
+          // Refused: the session carries on as before.
+          if (await worldActive().catch(() => false)) await updateState(before);
+          throw error;
+        }
+      }
+      // The watcher writes to the same output as the build.
+      await stopWatcher();
+      if (!await runBuild(true)) {
+        throw new Error(`Build failed; the world stays in Setup. Fix it and run start-dev restart-world again.\n${state.build.error}`.trimEnd());
+      }
+      await launchWorld(true, 120000, 'Timed out launching the world. See the output of start-dev.');
+      await openWorld();
+      if (state.watch) await startWatcher();
+      await updateState({ ready: true, joined: joinUser || null });
+      const message = `World restarted: ${base}/${joinUser ? `game (joined as ${joinUser})` : 'join'}`;
+      console.log(message);
+      return message;
+    } catch (error) {
+      console.error(`Restarting the world failed: ${error.message}`);
+      throw error;
+    } finally {
+      restarting = false;
+    }
+  }
+  let control;
+  async function startControl() {
+    const path = controlPath(statePath);
+    try {
+      control = await controlServer(path, command => {
+        if (command !== 'restart-world') throw new Error(`Unknown command: ${command}`);
+        return restartWorld();
+      });
+      return path;
+    } catch (error) {
+      console.error(`start-dev restart-world is unavailable: ${error.message}`);
+      return null;
+    }
+  }
+  try {
+    await updateState({});
+    let existing;
+    try { existing = JSON.parse(await readFile(manifest, 'utf8')); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (existing && (existing.id !== world || existing.system !== config.worldSystem)) {
+      throw new Error(`World ${world} does not match the configured development world.`);
+    }
+    // Build before Foundry opens any compendium databases.
+    if (!await runBuild() || stopping) throw new Error('Build failed or was cancelled.');
+    await linkPackage(dataPath, resolve(ROOT, config.outputDirectory), config.packageType, config.packageId);
+    await mkdir(profile, { recursive: true });
+    // A missing requested world leaves Foundry in setup. Always override a
+    // persisted default world: an empty --world value does not clear it in v14.
+    // Without IP discovery, clients that join before the external IP lookup
+    // finishes no longer fail to load (Foundry 14 getInvitationLinks).
+    foundry = start(launcher, [`--world=${world}`, '--noipdiscovery'], {
+      FOUNDRY_WORLD: world,
+    });
+    await waitFor(async () => {
+      try { return (await request('/')).status < 400; }
+      catch { return false; }
+    });
+    start(chromium, [
+      `--remote-debugging-port=${debugPort}`, '--remote-debugging-address=127.0.0.1',
+      `--user-data-dir=${profile}`, '--no-first-run', `${SESSION_SWITCH}=${session}`, base,
+    ]);
+    await waitFor(async () => {
+      try {
+        const response = await fetch(`http://127.0.0.1:${debugPort}/json/version`, { signal: AbortSignal.timeout(2000) });
+        return response.ok && Boolean((await response.json()).webSocketDebuggerUrl);
+      } catch { return false; }
+    });
+    await launchWorld(Boolean(existing), 600000);
+    await openWorld();
+    if (state.watch) await startWatcher();
+    await updateState({ ready: true, joined: joinUser || null, control: await startControl() });
     console.log(`World ready: ${base}/${joinUser ? `game (joined as ${joinUser})` : 'join'}\nMCP browser endpoint: http://127.0.0.1:${debugPort}\nPress Ctrl+C to stop.`);
     while (!stopping) {
       if (failure) throw failure;
@@ -730,6 +980,7 @@ export async function main(config, args = process.argv.slice(3)) {
     signalChildren('SIGKILL');
     process.removeListener('SIGINT', stop);
     process.removeListener('SIGTERM', stop);
+    await control?.close();
     finished = true;
     await writing.catch(() => {});
     if (ownsState) await rm(statePath, { force: true });

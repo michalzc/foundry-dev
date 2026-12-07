@@ -179,6 +179,7 @@ nix run .#start-dev
 nix run .#start-dev -- --watch
 start-dev status              # see below
 start-dev reload              # see below
+start-dev restart-world       # see below
 ```
 
 The generated command uses packaged Node.js and `start-foundry`. It discovers
@@ -244,7 +245,8 @@ deleted when the session ends:
   "joined": "Gamemaster",
   "build": { "started": "2026-12-05T00:40:06.500Z", "at": "2026-12-05T00:40:07.000Z", "ok": true },
   "session": "0b7c…",
-  "groups": [12360, 12371]
+  "groups": [12360, 12371],
+  "control": "/path/to/project/.dev/start-dev.sock"
 }
 ```
 
@@ -259,8 +261,13 @@ until start-dev status > /dev/null; do sleep 1; done
 ```
 
 `build` describes the latest build: the initial `buildCommand` run, then, under
-`--watch`, each rebuild. While a build runs, `at` and `ok` are `null`; a failed
-watch build also has `error`, the first 40 lines of its message.
+`--watch`, each rebuild, and each `restart-world` build. While a build runs, `at`
+and `ok` are `null`. A failed watch build also has `error`, the first 40 lines of
+its message; for a failed `restart-world` build it is the last 40 lines of output.
+
+`control` is the Unix socket `restart-world` uses. It is `null` until the first
+start has finished, or if the socket cannot be created, for example because its
+path is longer than 103 bytes.
 
 `groups` lists the process groups of the server, browser and watcher. Each
 child gets `START_DEV_SESSION=<session>` in its environment. Chromium also gets
@@ -312,6 +319,31 @@ cache, waits until the new page has loaded and, with `--join` or `autoJoin`,
 until `game.ready` is true as that user (joining again if the reload lost the
 session), and exits 0. It exits 1 if the session is still starting or runs
 without `--watch`, and 2 if no session runs.
+
+### `start-dev restart-world`
+
+Foundry keeps a running world's compendium packs open and reads package manifests
+only when it launches a world. To pick up a change to either, run:
+
+```sh
+start-dev restart-world
+```
+
+The running session returns the world to Setup, runs `buildCommand`, relaunches
+the world, opens it in the same tab, joins again with `--join` or `autoJoin`, and
+for modules checks their activation. Foundry and Chromium keep running. Under
+`--watch` the watcher is stopped before the build and started again at the end.
+`ready` is false in the meantime.
+
+Only a GM can return the world to Setup, so the Foundry tab must be logged in as
+GM; if it is not, the session joins as the `--join` or `autoJoin` user first. If
+Foundry has an administrator password, relaunching needs it too: see
+`FOUNDRY_ADMIN_PASSWORD` above.
+
+It exits 0 once the world is restarted, and 2 if no session runs. It exits 1, with
+the reason, if the session is still starting or the restart failed. After a failed
+build the world stays in Setup, with `ready` false and the watcher stopped: fix the
+build and run `restart-world` again.
 
 ## Work on this flake
 

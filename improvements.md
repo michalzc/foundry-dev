@@ -77,7 +77,7 @@ Checked in Mythras NG (Foundry 14.370, Vite 8.1.5) by running the working tree's
 
 **Status.** Done (2026-12-07), uncommitted: `start-foundry` always passes `--noupnp`, so manual runs skip UPnP too. The sources of Foundry 13.351 and 14.370 both handle the flag. Checked in Mythras NG (14.370): a `start-dev --join --watch` run reached ready with no error-level line. Foundry 13 was not run.
 
-## 5. Reload the world without a full restart
+## 5. Reload the world without a full restart — done
 
 **Problem.** Pack (compendium) changes need the world closed, because Foundry holds the LevelDB packs open. The only path today is stopping `start-dev` and starting it again. That rebuilds everything, restarts Chromium (the MCP's page ids change), and needs a fresh GM login. It takes about a minute and comes up again whenever a review touches packs.
 
@@ -90,6 +90,8 @@ Checked in Mythras NG (Foundry 14.370, Vite 8.1.5) by running the working tree's
 Foundry and Chromium keep running, and the tab keeps its id. The running instance has to do the work, so `start-dev` needs a small control channel: a Unix socket or a signal next to the state file.
 
 **Done when** a pack source change is live after `start-dev restart-world` with the same Chromium page id, and the state file shows the new build.
+
+**Status.** Done (2026-12-07), uncommitted: `start-dev restart-world`, through the Unix socket `.dev/start-dev.sock` (`control` in the state file). The shutdown request is sent from the Foundry tab, because Foundry accepts it only from a GM's session. The session then waits until Foundry has closed the database files (from `/proc` on Linux; elsewhere only a one-second wait), and stops the watcher during the build. After a failed build the world stays in Setup until the next `restart-world`. Checked in Mythras NG (Foundry 14.370, `--join --watch`): a changed pack document was live after about 6 s with the same page id, a broken pack file was reported, and restarting after the fix worked. For Foundry 13 the request was only checked against the 13.351 sources.
 
 ## 6. Write browser console errors into the log
 

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawn } from 'node:child_process';
-import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, open, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { activateModule, buildTracker, createWorldRequest, enableBrowserModule, executable, foundryClient, joinBrowserWorld, joinWorld, lineSplitter, linkPackage, main, plainText, port, readState, reloadBrowser, reloadSession, reportStatus, SESSION_SWITCH, SESSION_VARIABLE, stateFile, stopStaleSession, waitForBuild, watchPatterns, writeState } from './start-dev.mjs';
+import { activateModule, buildTracker, controlRequest, controlServer, createWorldRequest, enableBrowserModule, executable, foundryClient, holdsFiles, joinBrowserWorld, joinWorld, lineSplitter, linkPackage, main, plainText, port, readState, reloadBrowser, reloadSession, reportStatus, restartSession, SESSION_SWITCH, SESSION_VARIABLE, shutDownBrowserWorld, shutDownWorld, stateFile, stopStaleSession, waitForBuild, watchPatterns, writeState } from './start-dev.mjs';
 
 async function temporary(t) {
   const root = await mkdtemp(join(tmpdir(), 'foundry dev launcher '));
@@ -110,7 +110,10 @@ if (process.argv[2] === 'watch') {
   };
   rebuild();
   setInterval(() => { const text = read(); if (text !== last) { last = text; rebuild(); } }, 50);
-} else fs.mkdirSync('output with spaces', { recursive: true });
+} else {
+  if (fs.existsSync('broken-pack')) { console.error('\x1b[31mInvalid pack\x1b[39m'); process.exit(3); }
+  fs.mkdirSync('output with spaces', { recursive: true });
+}
 `);
   await command(join(root, 'bin', 'start-foundry'), `
 const http = require('node:http');
@@ -136,6 +139,7 @@ const server = http.createServer(async (req, res) => {
     fs.writeFileSync(manifest, JSON.stringify({id: data.id, system: data.system, sentinel: 'preserved'}));
   }
   if (data.action === 'launchWorld') active = true;
+  if (data.action === 'worldShutdown') active = false;
   res.end('{}');
 });
 server.listen(Number(process.env.FOUNDRY_PORT), '127.0.0.1');
@@ -158,7 +162,7 @@ server.on('upgrade', (req,socket) => {
   socket.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: ' + key + '\\r\\n\\r\\n');
   let buffered = Buffer.alloc(0);
   let answered = false;
-  socket.on('data', data => {
+  socket.on('data', async data => {
     if (answered) return;
     buffered = Buffer.concat([buffered, data]);
     if (buffered.length < 4) return;
@@ -170,8 +174,14 @@ server.on('upgrade', (req,socket) => {
     const request = Buffer.from(buffered.subarray(offset + 4, offset + 4 + length));
     for (let i = 0; i < request.length; i++) request[i] ^= mask[i % 4];
     answered = true;
-    fs.appendFileSync('events', 'cdp ' + JSON.parse(request).method + '\\n');
-    const body = Buffer.from(JSON.stringify({id:1,result:{frameId:'1',result:{value:{state:'ready',active:true}}}}));
+    const message = JSON.parse(request);
+    fs.appendFileSync('events', 'cdp ' + message.method + '\\n');
+    let value = {state:'ready',active:true};
+    if (message.params.expression?.includes('worldShutdown')) {
+      await fetch(url + '/setup', {method:'POST', headers:{Origin:url}, body:JSON.stringify({action:'worldShutdown'})});
+      value = {state:'sent',status:0};
+    }
+    const body = Buffer.from(JSON.stringify({id:1,result:{frameId:'1',result:{value}}}));
     socket.end(Buffer.concat([Buffer.from([129,body.length]),body]));
   });
 });
@@ -236,6 +246,36 @@ server.listen(port, '127.0.0.1');
       assert.equal(events.split('cdp Page.reload').length - 1, 1);
       assert.match(output, /\[PARSE_ERROR\]/);
       assert.equal((await readState(join(root, '.dev', 'start-dev.json'))).build.ok, false);
+      // A restart whose build fails leaves the world in Setup; the next one relaunches it.
+      const restartArgs = [join(root, 'tools', 'start-dev.mjs'), configPath, 'restart-world'];
+      const sessionState = () => readState(join(root, '.dev', 'start-dev.json'));
+      const beforeRestart = await sessionState();
+      await writeFile(join(root, 'broken-pack'), '');
+      const brokenRestart = await runNode(restartArgs, statusOptions);
+      assert.equal(brokenRestart.code, 1);
+      assert.match(brokenRestart.stderr, /Build failed; the world stays in Setup\..*\nInvalid pack/);
+      const broken = await sessionState();
+      assert.equal(broken.ready, false);
+      assert.equal(broken.build.ok, false);
+      assert.equal(broken.build.error, 'Invalid pack');
+      assert.equal(broken.groups.length, 2);
+      await rm(join(root, 'broken-pack'));
+      await writeFile(join(root, 'edit'), 'fixed');
+      const restart = await runNode(restartArgs, statusOptions);
+      assert.equal(restart.code, 0, restart.stderr);
+      assert.match(restart.stdout, /World restarted: .*joined as Gamemaster/);
+      const after = await sessionState();
+      assert.equal(after.pid, child.pid);
+      assert.equal(after.ready, true);
+      assert.equal(after.joined, 'Gamemaster');
+      assert.ok(Date.parse(after.build.started) > Date.parse(broken.build.at));
+      // The server and the browser keep running; only the watcher is new.
+      assert.deepEqual(after.groups.slice(0, 2), beforeRestart.groups.slice(0, 2));
+      assert.equal(after.groups.length, 3);
+      assert.notEqual(after.groups[2], beforeRestart.groups[2]);
+      const actions = (await readFile(join(root, 'events'), 'utf8')).split('\n');
+      assert.deepEqual(actions.slice(actions.indexOf('worldShutdown')).filter(line => /^(worldShutdown|compile|launchWorld)/.test(line)),
+        ['worldShutdown', 'compile --custom', 'compile --custom', 'launchWorld']);
     } else {
       const unwatched = await runNode([join(root, 'tools', 'start-dev.mjs'), configPath, 'reload'], statusOptions);
       assert.equal(unwatched.code, 1);
@@ -293,10 +333,11 @@ server.listen(port, '127.0.0.1');
   assert.match(failureOutput, /broken-chromium exited/);
   const events = await readFile(join(root, 'events'), 'utf8');
   assert.equal(events.split('createWorld').length - 1, 1);
-  assert.equal(events.split('launchWorld').length - 1, 1);
+  assert.equal(events.split('launchWorld').length - 1, 2);
   // One Page.navigate per run, one module evaluation per run, one join
-  // evaluation, and one reload: marker, Page.reload, page and game checks.
-  assert.equal(events.split('cdp ').length - 1, packageType === 'module' ? 13 : 9);
+  // evaluation, and one reload: marker, Page.reload, page and game checks. The
+  // restarts add the shutdown, two Page.navigate, a join and a module evaluation.
+  assert.equal(events.split('cdp ').length - 1, packageType === 'module' ? 18 : 13);
   for (const match of events.matchAll(/(?:foundry|chromium):(\d+)/g)) {
     assert.throws(() => process.kill(Number(match[1]), 0), { code: 'ESRCH' });
   }
@@ -757,4 +798,69 @@ test('CDP reload ignores the cache, waits for the new page, and for game.ready a
   assert.equal(oldPage.startDevReloading, true);
   assert.deepEqual(seen, ['page', 'page', 'game:false', 'game:true']);
   assert.deepEqual(fixture.requests.find(request => request.method === 'Page.reload').params, { ignoreCache: true });
+});
+
+test('world shutdown needs a GM and works for both Foundry generations', async () => {
+  const sent = [];
+  const send = async (...args) => { sent.push(args); return { status: 0 }; };
+  for (const game of [undefined, { ready: false }, { ready: true, user: { isGM: false } }]) {
+    assert.deepEqual(await shutDownWorld(game, send), { state: 'login' });
+  }
+  assert.deepEqual(sent, []);
+  assert.deepEqual(await shutDownWorld({ ready: true, user: { isGM: true } }, send), { state: 'sent', status: 0 });
+  assert.equal(sent[0][0], '/setup');
+  assert.deepEqual(JSON.parse(sent[0][1].body), { action: 'worldShutdown', shutdown: true });
+});
+
+test('CDP world shutdown reports a missing GM, a refusal, and a navigation', async t => {
+  const results = [
+    { result: { value: { state: 'login' } } },
+    { result: { value: { state: 'sent', status: 403 } } },
+    { error: { message: 'Execution context was destroyed.' } },
+    { result: { value: { state: 'sent', status: 0 } } },
+  ];
+  const { debugPort, base } = await cdpFixture(t, undefined, false, async (_expression, evaluation) => results[evaluation - 1]);
+  assert.equal(await shutDownBrowserWorld(debugPort, base), false);
+  await assert.rejects(shutDownBrowserWorld(debugPort, base), /HTTP 403/);
+  assert.equal(await shutDownBrowserWorld(debugPort, base), true);
+  assert.equal(await shutDownBrowserWorld(debugPort, base), true);
+});
+
+test('control socket answers commands, reports errors, and replaces a stale socket', async t => {
+  const path = join(await temporary(t), 'start-dev.sock');
+  await writeFile(path, '');
+  const server = await controlServer(path, async command => {
+    if (command === 'hang') return new Promise(() => {});
+    if (command !== 'hello') throw new Error(`Unknown command: ${command}`);
+    return 'done';
+  });
+  assert.deepEqual(await controlRequest(path, 'hello'), { ok: true, message: 'done' });
+  assert.deepEqual(await controlRequest(path, 'other'), { ok: false, message: 'Unknown command: other' });
+  const hanging = assert.rejects(controlRequest(path, 'hang'), /stopped before it answered/);
+  await delay(50);
+  await server.close();
+  await hanging;
+  await assert.rejects(controlRequest(path, 'hello'), /Cannot reach/);
+  await assert.rejects(controlServer(join(path, 'x'.repeat(120)), () => {}), /too long/);
+});
+
+test('open files are found by directory', { skip: process.platform !== 'linux' }, async t => {
+  const root = await temporary(t);
+  await mkdir(join(root, 'packs'));
+  const file = await open(join(root, 'packs', 'LOCK'), 'w');
+  assert.equal(await holdsFiles(process.pid, [join(root, 'missing'), join(root, 'packs')]), true);
+  await file.close();
+  assert.equal(await holdsFiles(process.pid, [join(root, 'packs')]), false);
+});
+
+test('restart-world refuses stopped and starting sessions and extra arguments', async t => {
+  const file = stateFile(await temporary(t), '.dev/chromium');
+  const logged = [];
+  t.mock.method(console, 'error', message => logged.push(message));
+  assert.equal(await restartSession(file), 2);
+  assert.match(logged.at(-1), /not running/);
+  await writeState(file, { pid: process.pid, ready: false, control: null });
+  assert.equal(await restartSession(file), 1);
+  assert.match(logged.at(-1), /still starting/);
+  await assert.rejects(main({}, ['restart-world', '--watch']), /Unknown argument/);
 });
