@@ -47,7 +47,7 @@ let
       fi
       mkdir -p -- "$dataPath"
       dataPath=$(realpath -- "$dataPath")
-      args=("--port=$port" "--dataPath=$dataPath")
+      args=("--port=$port" "--dataPath=$dataPath" "--noupnp")
       if [[ -n "''${FOUNDRY_WORLD:-}" ]]; then
         args+=("--world=$FOUNDRY_WORLD")
       fi

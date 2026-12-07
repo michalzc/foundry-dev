@@ -75,6 +75,8 @@ Checked in Mythras NG (Foundry 14.370, Vite 8.1.5) by running the working tree's
 
 **Done when** a healthy `start-dev` run logs no error-level line.
 
+**Status.** Done (2026-12-07), uncommitted: `start-foundry` always passes `--noupnp`, so manual runs skip UPnP too. The sources of Foundry 13.351 and 14.370 both handle the flag. Checked in Mythras NG (14.370): a `start-dev --join --watch` run reached ready with no error-level line. Foundry 13 was not run.
+
 ## 5. Reload the world without a full restart
 
 **Problem.** Pack (compendium) changes need the world closed, because Foundry holds the LevelDB packs open. The only path today is stopping `start-dev` and starting it again. That rebuilds everything, restarts Chromium (the MCP's page ids change), and needs a fresh GM login. It takes about a minute and comes up again whenever a review touches packs.

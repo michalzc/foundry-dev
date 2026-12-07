@@ -155,11 +155,11 @@ let
         test "$(readlink "$root/foundryvtt-api")" = "$FOUNDRY_APP_PATH"
         test -f "$FOUNDRY_APP_PATH/main.js"
         start-foundry > args.json
-        node -e 'const a=require("./args.json"); if (JSON.stringify(a)!==JSON.stringify(["--port=32000","--dataPath="+process.argv[1]+"/foundryvtt-data"])) process.exit(1)' "$root"
+        node -e 'const a=require("./args.json"); if (JSON.stringify(a)!==JSON.stringify(["--port=32000","--dataPath="+process.argv[1]+"/foundryvtt-data","--noupnp"])) process.exit(1)' "$root"
         test -d "$root/foundryvtt-data"
         export FOUNDRY_PORT=32123 FOUNDRY_WORLD="test world" FOUNDRY_DATA_PATH="custom data"
         start-foundry --noupdate > args.json
-        node -e 'const a=require("./args.json"); if (JSON.stringify(a)!==JSON.stringify(["--port=32123","--dataPath="+process.cwd()+"/custom data","--world=test world","--noupdate"])) process.exit(1)'
+        node -e 'const a=require("./args.json"); if (JSON.stringify(a)!==JSON.stringify(["--port=32123","--dataPath="+process.cwd()+"/custom data","--noupnp","--world=test world","--noupdate"])) process.exit(1)'
         if FOUNDRY_PORT=65536 start-foundry; then exit 1; fi
         rm "$root/foundryvtt-api"
         mkdir "$root/foundryvtt-api"

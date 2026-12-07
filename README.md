@@ -113,6 +113,9 @@ Relative data overrides resolve against the current working directory. Extra
 arguments are forwarded to Foundry after the generated arguments. Use separate
 data directories and ports for projects running concurrently.
 
+The launcher always passes `--noupnp`, so Foundry does not ask the router to
+forward its port, whatever `options.json` says.
+
 Entering the shell exports `FOUNDRY_APP_PATH` and refreshes a `foundryvtt-api`
 symlink at the Git root for editor navigation. Existing real files/directories
 are preserved with a diagnostic. The API files remain read-only in the Nix
