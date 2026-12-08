@@ -167,7 +167,8 @@ there is no shell expansion. Both development ports must be at least 1024 and
 must differ. Paths containing spaces are supported. Add `/.dev/` and your
 Foundry data directory to `.gitignore`.
 
-Install Chromium on the host and npm dependencies once, then run:
+Install Chromium on the host and npm dependencies once, then run (see
+[Development workflow](#development-workflow) for how to work with a session):
 
 ```sh
 start-dev
@@ -178,9 +179,10 @@ start-dev --headless --join   # no Chromium window
 # Outside the shell:
 nix run .#start-dev
 nix run .#start-dev -- --watch
-start-dev status              # see below
-start-dev reload              # see below
-start-dev restart-world       # see below
+# While a session runs, from another terminal:
+start-dev status              # is it ready?
+start-dev reload              # load the latest watch build
+start-dev restart-world       # full build, then relaunch the world
 ```
 
 The generated command uses packaged Node.js and `start-foundry`. It discovers
@@ -228,14 +230,15 @@ Module projects also need `--join` or `autoJoin`.
 
 For modules, install the configured world system and required modules first.
 Join the world as GM in Chromium when prompted, or use `--join` with a GM user.
-The launcher waits up to ten minutes, validates the project module and its recursive required module
-dependencies, merges their activation into `core.moduleConfiguration`, reloads
-when necessary, and verifies activation. It preserves other module settings,
-does not download dependencies, and fails on missing or incompatible packages.
+The launcher waits up to ten minutes, validates the project module and its
+recursive required module dependencies, merges their activation into
+`core.moduleConfiguration`, reloads when necessary, and verifies activation. It
+preserves other module settings, does not download dependencies, and fails on
+missing or incompatible packages.
 Player credentials are never configured.
 
-`--watch` starts the configured watcher after initialization. Ctrl+C or closing Chromium ends the session and stops owned
-process groups, with a five-second graceful shutdown period. Occupied server or
+`--watch` starts the configured watcher after initialization. Ctrl+C or closing
+Chromium ends the session and stops owned process groups, with a five-second graceful shutdown period. Occupied server or
 debugging ports are refused. Do not run another Foundry instance using the same
 output during a build, because build commands can replace compendium databases.
 
@@ -331,9 +334,9 @@ start-dev reload
 
 It waits one second for the watcher to notice the edit, and then until no build
 runs (at most five minutes). If the watcher needs longer than that to print its
-`start` line, `reload` would load the old build; set a longer wait in milliseconds
-(at most 60000), e.g. `watchReady.wait = 3000;`. If the latest build failed, it prints the error and
-exits 1 without reloading. Otherwise it reloads the Foundry tab, ignoring the
+`start` line, `reload` would load the old build; set a longer wait in
+milliseconds (at most 60000), e.g. `watchReady.wait = 3000;`. If the latest build
+failed, it prints the error and exits 1 without reloading. Otherwise it reloads the Foundry tab, ignoring the
 cache, waits until the new page has loaded and, with `--join` or `autoJoin`,
 until `game.ready` is true as that user (joining again if the reload lost the
 session), and exits 0. It exits 1 if the session is still starting or runs
@@ -363,6 +366,99 @@ It exits 0 once the world is restarted, and 2 if no session runs. It exits 1, wi
 the reason, if the session is still starting or the restart failed. After a failed
 build the world stays in Setup, with `ready` false and the watcher stopped: fix the
 build and run `restart-world` again.
+
+## Development workflow
+
+This section assumes a project with `development` configured, as above.
+
+### Get the current version
+
+A project uses the foundry-dev revision pinned in its `flake.lock`. To update it:
+
+```sh
+nix flake update foundry-dev
+direnv reload                 # or leave the shell and run nix develop again
+```
+
+Stop a running `start-dev` first, then start it again from the new shell.
+
+### Day to day
+
+1. On first use, run `start-dev` with its visible window, and enter the Foundry
+   license and accept its terms.
+2. Start a session and leave it running in its own terminal:
+
+   ```sh
+   start-dev --join --watch
+   ```
+
+   It is ready when it prints `World ready:`. To join on every start without the
+   flag, set `autoJoin = "Gamemaster";` in `development`.
+3. Edit, then publish the change from another terminal:
+
+   | Changed | Run |
+   | --- | --- |
+   | Anything the watcher rebuilds: code, styles, templates | `start-dev reload` |
+   | Compendium packs, `system.json` or `module.json`, the bundler's configuration | `start-dev restart-world` |
+   | `flake.nix` or `flake.lock` | Ctrl+C, reload the shell, start again |
+
+4. Read errors in the session's terminal: build errors, Foundry's own errors, and
+   the tab's errors as `[browser]` lines.
+5. Stop with Ctrl+C, or by closing Chromium.
+
+### Coding agents
+
+An agent can run the whole session without a window or a login. Start it in the
+background, with its output in a log file:
+
+```sh
+start-dev --headless --join --watch > "$LOG" 2>&1
+```
+
+Wait until it is ready. Set a time limit, because the loop does not end by itself
+if the start fails; the reason is then in the log:
+
+```sh
+timeout 300 sh -c 'until start-dev status > /dev/null 2>&1; do sleep 1; done'
+```
+
+Then:
+
+- **Drive the tab** with a Chrome DevTools client, such as the Chrome DevTools MCP
+  server, on `http://127.0.0.1:<debugPort>`. The tab is already in the world as
+  the joined user.
+- **Publish edits** with `reload` or `restart-world`, as in the table above, and
+  check the exit code instead of waiting a fixed time. The tab keeps its page id.
+- **Find client errors** with `grep -F '[browser]' "$LOG"`.
+- **Check for an existing session** with `start-dev status` before starting one:
+  it may be the user's.
+
+| Exit code | `status` | `reload` | `restart-world` |
+| --- | --- | --- | --- |
+| 0 | Ready | New build loaded | World restarted |
+| 1 | Still starting, or restarting the world | Build or reload failed, not ready, or no `--watch` | Build or restart failed, or still starting |
+| 2 | No session, or a stale state file | Same | Same |
+
+### Known limitations
+
+- **Foundry 13** is covered by tests with a mock server only; `--join` and
+  `restart-world` have not been run against a real Foundry 13 server. The same
+  goes for module projects and administrator passwords.
+- **Crashed tab:** no `[browser]` line appears, and `reload` fails with "Browser
+  command timed out."
+- **Several Foundry tabs:** only one tab's errors are printed. After moving to
+  another tab, errors it logged earlier can be skipped.
+- **Headless sessions:** stopping one logs a few harmless Chromium `ERROR:` lines.
+  Without `--join`, `restart-world` asks you to join in a window that does not
+  exist; start again with `--join`. The state file does not record headless mode.
+- **Vite 7 and older** may print watch errors that the default `watchReady.error`
+  does not match, so set your own pattern.
+- **Longer `watchReady.wait`:** every `reload` takes at least that long.
+- **Edits the watcher misses:** `reload` then loads the old build and still exits
+  0. With Vite 8.1.5, a project plugin calling `addWatchFile` in `buildStart` made
+  the watcher lose the entry file after it was replaced by rename (`sed -i`,
+  `git checkout`); calling it in `renderStart` fixed that. `restart-world`
+  recovers, because it builds again and restarts the watcher.
 
 ## Work on this flake
 

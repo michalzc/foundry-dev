@@ -69,5 +69,4 @@ Checks never need a licensed Foundry archive or a running server.
   Paths with spaces must keep working (the checks use them on purpose).
 - Admin credentials (`FOUNDRY_ADMIN_*`) must not reach child process
   environments.
-- `improvements.md` lists planned agent-friendly `start-dev`
-  features; each task expects tests and a README update.
+- A new `start-dev` feature needs tests and a README update.
