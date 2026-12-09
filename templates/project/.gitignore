@@ -1,5 +1,6 @@
 .direnv/
 /foundryvtt-data/
 /foundryvtt-api
+/foundryvtt-api.md
 /result
 /.dev/

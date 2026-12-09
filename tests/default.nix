@@ -153,6 +153,8 @@ let
         source ${hook}
         test "$CUSTOM_HOOK" = loaded
         test "$(readlink "$root/foundryvtt-api")" = "$FOUNDRY_APP_PATH"
+        grep -q "Finding things in Foundry's sources" "$root/foundryvtt-api.md"
+        if declare -F foundryDevLink; then exit 1; fi
         test -f "$FOUNDRY_APP_PATH/main.js"
         start-foundry > args.json
         node -e 'const a=require("./args.json"); if (JSON.stringify(a)!==JSON.stringify(["--port=32000","--dataPath="+process.argv[1]+"/foundryvtt-data","--noupnp"])) process.exit(1)' "$root"
@@ -166,6 +168,10 @@ let
         source ${hook}
         test -d "$root/foundryvtt-api"
         test ! -L "$root/foundryvtt-api"
+        rm "$root/foundryvtt-api.md"
+        echo mine > "$root/foundryvtt-api.md"
+        source ${hook}
+        test "$(cat "$root/foundryvtt-api.md")" = mine
         cd "$TMPDIR"
         unset FOUNDRY_DATA_PATH
         if start-foundry; then exit 1; fi

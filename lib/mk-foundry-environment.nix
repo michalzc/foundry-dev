@@ -171,13 +171,18 @@ let
         export FOUNDRY_APP_PATH="$FOUNDRY_APP_PATH/resources/app"
       fi
       if repositoryRoot=$(${pkgs.git}/bin/git rev-parse --show-toplevel 2>/dev/null); then
-        apiLink="$repositoryRoot/foundryvtt-api"
-        if [[ -e "$apiLink" && ! -L "$apiLink" ]]; then
-          echo "Cannot create Foundry API symlink: $apiLink already exists and is not a symlink." >&2
-        else
-          ${pkgs.coreutils}/bin/ln -sfnT -- "$FOUNDRY_APP_PATH" "$apiLink"
-        fi
-        unset apiLink
+        # Links target into the Git root as name, leaving a real file or directory alone.
+        foundryDevLink() {
+          local link="$repositoryRoot/$1"
+          if [[ -e "$link" && ! -L "$link" ]]; then
+            echo "Cannot create the $1 symlink: $link already exists and is not a symlink." >&2
+          else
+            ${pkgs.coreutils}/bin/ln -sfnT -- "$2" "$link"
+          fi
+        }
+        foundryDevLink foundryvtt-api "$FOUNDRY_APP_PATH"
+        foundryDevLink foundryvtt-api.md "${../docs/foundry-sources.md}"
+        unset -f foundryDevLink
       fi
       unset repositoryRoot
     ''

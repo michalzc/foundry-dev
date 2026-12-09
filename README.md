@@ -117,10 +117,12 @@ The launcher always passes `--noupnp`, so Foundry does not ask the router to
 forward its port, whatever `options.json` says.
 
 Entering the shell exports `FOUNDRY_APP_PATH` and refreshes a `foundryvtt-api`
-symlink at the Git root for editor navigation. Existing real files/directories
-are preserved with a diagnostic. The API files remain read-only in the Nix
-store; [docs/foundry-sources.md](docs/foundry-sources.md) says where to look in
-them. Custom hooks run after this setup.
+symlink at the Git root for editor navigation. The API files remain read-only in
+the Nix store. Next to it, `foundryvtt-api.md` links to
+[docs/foundry-sources.md](docs/foundry-sources.md), which says where to look in
+them, so a project can point its agents at a local path. Ignore both in Git
+(the project template does). Existing real files/directories are preserved
+with a diagnostic. Custom hooks run after this setup.
 
 ## One-command development session
 

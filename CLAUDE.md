@@ -36,7 +36,8 @@ Checks never need a licensed Foundry archive or a running server.
     the data path (Git root `foundryvtt-data` or `FOUNDRY_DATA_PATH`), validates
     the port, and execs Foundry with forwarded args.
   - `devShell`: its shellHook exports `FOUNDRY_APP_PATH` and maintains the
-    `foundryvtt-api` symlink at the Git root, then appends the user `shellHook`.
+    `foundryvtt-api` symlink at the Git root, plus `foundryvtt-api.md` (a link
+    to `docs/foundry-sources.md`), then appends the user `shellHook`.
   - With `development` set: validates it with `assertMsg` (slugs, command
     lists, ports), serialises it plus `foundryVersion`, `foundryLauncher` and
     `git` paths to a JSON config file, and wraps
