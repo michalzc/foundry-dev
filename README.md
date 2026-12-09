@@ -119,7 +119,8 @@ forward its port, whatever `options.json` says.
 Entering the shell exports `FOUNDRY_APP_PATH` and refreshes a `foundryvtt-api`
 symlink at the Git root for editor navigation. Existing real files/directories
 are preserved with a diagnostic. The API files remain read-only in the Nix
-store. Custom hooks run after this setup.
+store; [docs/foundry-sources.md](docs/foundry-sources.md) says where to look in
+them. Custom hooks run after this setup.
 
 ## One-command development session
 
