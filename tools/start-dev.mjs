@@ -217,6 +217,16 @@ export async function stopStaleSession(state, timeout = 5000) {
   return owned;
 }
 
+async function cleanupSession(statePath) {
+  const previous = await readState(statePath);
+  if (live(previous)) throw new Error(`start-dev is already running (pid ${previous.pid}). See start-dev status.`);
+  const leftover = await stopStaleSession(previous);
+  const remaining = leftover.filter(groupRunning);
+  if (remaining.length) throw new Error(`Could not stop process groups: ${remaining.join(', ')}.`);
+  if (leftover.length) console.log(`Stopped ${leftover.length} process group(s) left by start-dev (pid ${previous.pid}).`);
+  return leftover.length;
+}
+
 // Defaults match Vite 8's watch output: "build started...", "built in 12ms."
 // and "Build failed with 1 error:"; "error during build" is Vite's one-shot form.
 export const WATCH_PATTERNS = {
@@ -751,12 +761,18 @@ const HEADLESS_SWITCHES = ['--headless=new', '--window-size=1400,900'];
 
 export async function main(config, args = process.argv.slice(3)) {
   if (args.includes('--help')) {
-    console.log('Usage: start-dev [--watch] [--join[=<user>]] [--headless]\n       start-dev status\n       start-dev reload\n       start-dev restart-world\nEnvironment: CHROMIUM_BIN, CHROMIUM_DEBUG_PORT, CHROMIUM_HEADLESS, FOUNDRY_WORLD, FOUNDRY_PORT, FOUNDRY_DATA_PATH\nOptional setup credentials: FOUNDRY_ADMIN_USERNAME, FOUNDRY_ADMIN_PASSWORD');
+    console.log('Usage: start-dev [--watch] [--join[=<user>]] [--headless]\n       start-dev status\n       start-dev cleanup\n       start-dev reload\n       start-dev restart-world\nEnvironment: CHROMIUM_BIN, CHROMIUM_DEBUG_PORT, CHROMIUM_HEADLESS, FOUNDRY_WORLD, FOUNDRY_PORT, FOUNDRY_DATA_PATH\nOptional setup credentials: FOUNDRY_ADMIN_USERNAME, FOUNDRY_ADMIN_PASSWORD');
     return;
   }
   if (args[0] === 'status') {
     if (args.length > 1) throw new Error('Unknown argument. Use --help.');
     return reportStatus(stateFile(await repositoryRoot(config.git), config.browserProfile));
+  }
+  if (args[0] === 'cleanup') {
+    if (args.length > 1) throw new Error('Unknown argument. Use --help.');
+    const stopped = await cleanupSession(stateFile(await repositoryRoot(config.git), config.browserProfile));
+    if (!stopped) console.log('No matching stale process groups found.');
+    return;
   }
   if (args[0] === 'reload') {
     if (args.length > 1) throw new Error('Unknown argument. Use --help.');
@@ -794,10 +810,7 @@ export async function main(config, args = process.argv.slice(3)) {
   const base = `http://127.0.0.1:${foundryPort}`;
   const request = foundryClient(base);
   const statePath = stateFile(ROOT, config.browserProfile);
-  const previous = await readState(statePath);
-  if (live(previous)) throw new Error(`start-dev is already running (pid ${previous.pid}). See start-dev status.`);
-  const leftover = await stopStaleSession(previous);
-  if (leftover.length) console.log(`Stopped ${leftover.length} process group(s) left by start-dev (pid ${previous.pid}).`);
+  await cleanupSession(statePath);
   await freePort(foundryPort);
   await freePort(debugPort);
   const children = new Set();
