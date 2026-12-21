@@ -696,7 +696,15 @@ test('status exits 0 only when the recorded process runs and is ready, and repor
   assert.match(logged.at(-1), new RegExp(`Stale state file: process ${killed.pid}`));
 });
 
-test('stale session cleanup stops only process groups carrying the session token', async t => {
+test('cleanup refuses a live launcher and stops only its marked groups after interruption', async t => {
+  const root = await temporary(t);
+  const git = join(root, 'git');
+  await command(git, 'console.log(' + JSON.stringify(root) + ')');
+  const config = { git, browserProfile: '.dev/chromium' };
+  const file = stateFile(root, config.browserProfile);
+  const cleanup = () => main(config, ['cleanup']);
+  await assert.rejects(main(config, ['cleanup', '--watch']), /Unknown argument/);
+  await cleanup(); // No state yet.
   const idle = 'setInterval(() => {}, 1000)';
   function group(env, args = []) {
     const child = spawn(process.execPath, ['-e', idle, '--', ...args], { detached: true, stdio: 'ignore', env });
@@ -711,8 +719,16 @@ test('stale session cleanup stops only process groups carrying the session token
   const exited = child => new Promise(resolve => child.once('exit', (code, signal) => resolve(signal)));
   const ownedExit = exited(owned);
   const browserExit = exited(browser);
-  const state = { pid: 1, session: 'stale-session', groups: [owned.pid, browser.pid, foreign.pid, unmarked.pid, 'x', 1] };
-  assert.deepEqual(await stopStaleSession(state), [owned.pid, browser.pid]);
+  const launcher = await group({ ...process.env });
+  const state = { pid: launcher.pid, session: 'stale-session', groups: [owned.pid, browser.pid, foreign.pid, unmarked.pid, 'x', 1] };
+  await writeState(file, state);
+  await assert.rejects(cleanup(), /already running/);
+  assert.doesNotThrow(() => process.kill(owned.pid, 0));
+  const launcherExit = exited(launcher);
+  launcher.kill('SIGKILL');
+  await launcherExit;
+  await cleanup();
+  await cleanup(); // Safe to retry.
   assert.equal(await ownedExit, 'SIGTERM');
   assert.equal(await browserExit, 'SIGTERM');
   assert.doesNotThrow(() => process.kill(foreign.pid, 0));

@@ -184,6 +184,7 @@ nix run .#start-dev
 nix run .#start-dev -- --watch
 # While a session runs, from another terminal:
 start-dev status              # is it ready?
+start-dev cleanup             # stop orphaned groups without launching Foundry
 start-dev reload              # load the latest watch build
 start-dev restart-world       # full build, then relaunch the world
 ```
@@ -289,6 +290,12 @@ path is longer than 103 bytes.
 child gets `START_DEV_SESSION=<session>` in its environment. Chromium also gets
 `--start-dev-session=<session>` on its command line, because it overwrites its
 environment in `/proc` with its process title.
+
+After an interrupted launcher, run `start-dev cleanup` to stop leftover groups
+without rebuilding or starting a new session. It refuses a live launcher and
+leaves the state file for the next launch. Repeating cleanup is safe. If a
+sandbox reports a stale PID, verify `start-dev status` outside the sandbox
+before running cleanup or starting another session.
 
 A second `start-dev` using the same browser profile is refused while the
 recorded process runs. If the file is stale, the next `start-dev` stops the
