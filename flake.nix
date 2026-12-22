@@ -28,6 +28,7 @@
               pkgs.nil
               pkgs.nixd
               pkgs.nixfmt
+              pkgs.gh
             ];
           };
         }
