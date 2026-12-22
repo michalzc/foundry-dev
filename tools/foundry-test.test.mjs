@@ -115,6 +115,21 @@ test('the sidebar\'s own token directory may open late, but not a popped-out one
   assert.deepEqual((await runSuite(options, page, open)).cleanup, ['open window: tokens-tab (Object)']);
 });
 
+test('saving a setting or fog for the first time is not a leak, but a changed value is', async () => {
+  const { page, values } = fakePage();
+  const saved = ['Setting', 'FogExploration'].map(documentName => Object.assign(new Map(), { documentName }));
+  page.game.collections.push(...saved);
+  const suite = restored => ({ check, defer }) => {
+    check('ok', true);
+    // Foundry keeps the document it created for a setting, even with the old value.
+    for (const collection of saved) collection.set(`created-${restored}`, {});
+    values['core.dice'] = { d20: 'manual' };
+    if (restored) defer(() => { values['core.dice'] = { d20: '' }; });
+  };
+  assert.deepEqual((await runSuite(options, page, () => suite(true))).cleanup, []);
+  assert.deepEqual((await runSuite(options, page, () => suite(false))).cleanup, ['changed setting: core.dice']);
+});
+
 test('console errors, uncaught errors and rejections fail the suite', async () => {
   const { page, listeners } = fakePage();
   const { errors } = await runSuite(options, page, () => async ({ until }) => {

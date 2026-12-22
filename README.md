@@ -439,8 +439,11 @@ Before loading a suite, the runner requires a ready session, exactly one tab on 
 the session's world, the configured system (and active module), the pinned Foundry
 generation, and a GM. After it, even if it failed, the runner compares the world with
 its state before: the ids of world documents and scene tokens, open windows (after
-waiting up to three seconds for them to close), and `settings`. It only reports what
-is left over or missing.
+waiting up to three seconds for them to close), and the values of `settings`. It only
+reports what is left over, missing or changed. Saved settings not listed in `settings`,
+and saved fog, are not compared.
+
+Suites run in the world the session uses, including one chosen with `FOUNDRY_WORLD`.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -449,12 +452,13 @@ is left over or missing.
 | 2 | No session runs |
 
 "No suite was run" means that nothing reached the world. "Cleanup unconfirmed" means the
-suite timed out, was interrupted or lost its connection, and may still be running; the
-remaining suites are not started. Inspect the world before trying again.
+suite timed out, was interrupted or lost its connection, and may still be running, or
+that the comparison itself failed. The remaining suites are not started. Inspect the world before trying again.
 
 `--json` prints one object, also on failure: `suites`, in order, each with `suite` and
-`status` (`passed`, `failed` or `not-run`) and, once run, `checks`, `errors`, `cleanup`,
-`skipped` and `notes`; and `error` if the run stopped early.
+`status` (`passed`, `failed` or `not-run`). A suite that returned a result also has
+`checks`, `errors`, `cleanup`, `skipped` and `notes`. If the run stopped early, the reason
+is in an `error`: on the suite if its cleanup is unconfirmed, otherwise at the top level.
 
 ### Building packs while a world is open
 
@@ -469,7 +473,7 @@ It exits 1 and names the packs if a process holds the `LOCK` file of any pack in
 directory open, 0 if none does or the directory does not exist, and 2 for wrong usage. It
 is on PATH in the dev shell, with or without `development`, and in the commands
 `start-dev` runs; elsewhere, such as in CI, it is not. It reads `/proc`, so on macOS it
-only warns and exits 0. It is a check, not a lock: a world opened later is not noticed.
+only warns and exits 0. It cannot see processes of other users. It is a check, not a lock: a world opened later is not noticed.
 
 ## Development workflow
 

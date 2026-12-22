@@ -22,7 +22,10 @@ export async function runSuite(options, page, load) {
     function snapshot() {
       const values = {};
       const documents = {};
+      // Restoring a setting that was never saved leaves its document behind, and the
+      // canvas saves fog by itself. Settings are compared by value instead.
       for (const collection of game.collections) {
+        if (['Setting', 'FogExploration'].includes(collection.documentName)) continue;
         documents[collection.documentName] = new Set(collection.keys());
       }
       documents.Token = new Set([...game.scenes].flatMap(scene => Array.from(scene.tokens.keys(), id => `${scene.id}/${id}`)));

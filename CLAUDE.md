@@ -80,6 +80,7 @@ Checks never need a licensed Foundry archive or a running server.
   13 uses 22). Tests cover both v13 and v14 archive layouts.
 - Commands in `development` are argv arrays: never pass them through a shell.
   Paths with spaces must keep working (the checks use them on purpose).
-- Admin credentials (`FOUNDRY_ADMIN_*`) must not reach child process
-  environments.
+- The processes a session starts (Foundry, Chromium, build and watch commands)
+  don't get `FOUNDRY_ADMIN_*`. Short-lived helpers such as `git` and esbuild may:
+  these are local development instances.
 - A new `start-dev` feature needs tests and a README update.
