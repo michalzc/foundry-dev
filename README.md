@@ -72,7 +72,8 @@ version or hash. Each project can upgrade independently.
 | `shellHook` | `""` | Shell commands appended after API link setup |
 | `development` | `null` | Optional project configuration for `start-dev` (Foundry 13 or 14) |
 
-It returns `devShell`, `app`, `package` (Foundry), `launcher`, and `formatter`.
+It returns `devShell`, `app`, `package` (Foundry), `launcher`, `packsInUse`, and
+`formatter`.
 With `development` configured it also returns `devLauncher` and `devApp`,
 and adds `start-dev` to the shell. Map these to `packages.<system>.start-dev`
 and `apps.<system>.start-dev`, as shown in the project template.
@@ -91,8 +92,8 @@ shellHook = ''
 '';
 ```
 
-The shared flake intentionally has no default Foundry package or development
-shell: consumers must choose their licensed archive. It exports a formatter,
+The shared flake intentionally has no default Foundry package: consumers must choose
+their licensed archive. Its own `devShells` are only for working on this repository. It exports a formatter,
 template, factory, and license-free integration checks. Platform outputs cover
 x86_64/aarch64 Linux and macOS; builds are validated on x86_64 Linux here.
 The selected archive's native dependencies must support the target platform.
@@ -120,8 +121,10 @@ Entering the shell exports `FOUNDRY_APP_PATH` and refreshes a `foundryvtt-api`
 symlink at the Git root for editor navigation. The API files remain read-only in
 the Nix store. Next to it, `foundryvtt-api.md` links to
 [docs/foundry-sources.md](docs/foundry-sources.md), which says where to look in
-them, so a project can point its agents at a local path. Ignore both in Git
-(the project template does). Existing real files/directories are preserved
+them, and `foundry-dev-docs` links to this repository's [docs](docs), which also hold
+[how to verify a change in a running Foundry](docs/live-verification.md) and
+[Foundry 14 behaviour notes](docs/foundry-14-notes.md). A project can point its agents
+at these local paths. Ignore all three in Git (the project template does). Existing real files/directories are preserved
 with a diagnostic. Custom hooks run after this setup.
 
 ## One-command development session
@@ -161,9 +164,11 @@ development = {
 | `buildCommand` | `[ "npm" "run" "build" ]` | Executable and arguments, run before Foundry |
 | `watchCommand` | `[ "npm" "run" "dev" ]` | Executable and arguments for `--watch` |
 | `browserProfile` | `".dev/chromium"` | Persistent profile path, relative to the Git root or absolute |
+| `browserArgs` | `[ ]` | Extra Chromium switches, e.g. `[ "--enable-gpu" ]`; see [WebGL](#webgl) |
 | `debugPort` | `9222` | Chromium debugging port, 1024–65535 |
 | `autoJoin` | `null` | User to join the world as on every start, e.g. `"Gamemaster"` |
 | `watchReady` | `{ }` (Vite defaults) | Regular expressions for the watcher's `start`, `ok` and `error` lines, and `reload`'s `wait`; see below |
+| `test` | `null` | Browser suites for `start-dev test`; see [below](#start-dev-test) |
 
 IDs must be lowercase slugs. Command arrays are passed directly to the process;
 there is no shell expansion. Both development ports must be at least 1024 and
@@ -187,6 +192,7 @@ start-dev status              # is it ready?
 start-dev cleanup             # stop orphaned groups without launching Foundry
 start-dev reload              # load the latest watch build
 start-dev restart-world       # full build, then relaunch the world
+start-dev test                # run the project's browser suites
 ```
 
 The generated command uses packaged Node.js and `start-foundry`. It discovers
@@ -231,6 +237,27 @@ still drive and screenshot the tab. Nobody can answer a prompt there, so
 `start-dev` exits 1 with a message if Foundry needs its license entered or
 accepted, or administrator authentication without `FOUNDRY_ADMIN_PASSWORD`.
 Module projects also need `--join` or `autoJoin`.
+
+### WebGL
+
+Foundry's pages, Setup included, do not load without WebGL; the browser then logs a PIXI
+`getExtension` error. Disabling the canvas in Foundry's settings does not help. Once
+Chromium runs, `start-dev` checks that the tab has WebGL. If not, a headless session exits
+1 before launching the world, and a visible one prints a warning and continues.
+
+Headless Chromium may have no GPU access by default (seen with Chromium 159 on Fedora
+45). Give it access with a switch:
+
+```nix
+development.browserArgs = [ "--enable-gpu" ];
+```
+
+`browserArgs` come before the switches `start-dev` sets itself, which it does not accept:
+`--remote-debugging-*`, `--user-data-dir`, `--start-dev-session` and `--headless`. For a
+single run, Fedora's `chromium-browser` wrapper also reads
+`CHROMIUM_USER_FLAGS=--enable-gpu`, which replaces its default flags.
+
+### Modules
 
 For modules, install the configured world system and required modules first.
 Join the world as GM in Chromium when prompted, or use `--join` with a GM user.
@@ -377,6 +404,79 @@ the reason, if the session is still starting or the restart failed. After a fail
 build the world stays in Setup, with `ready` false and the watcher stopped: fix the
 build and run `restart-world` again.
 
+### `start-dev test`
+
+Runs the project's own checks inside the joined Foundry tab. Configure the suites:
+
+```nix
+development.test = {
+  suites = {
+    smoke = "tests/foundry/smoke.mjs";
+    rolls = "tests/foundry/rolls.ts";
+  };
+  default = [ "smoke" ];
+  settings = [ "core.diceConfiguration" ];
+};
+```
+
+| `test` field | Default | Purpose |
+| --- | --- | --- |
+| `suites` | required | Suite names (lowercase slugs) and their files, relative to the Git root |
+| `default` | All suites, by name | Suites to run, in order, without `--suite` |
+| `settings` | `[ ]` | `namespace.key` settings that must have the same value afterwards |
+| `role` | `"gm"` | Who must be joined: `"gm"`, or `"player"` for anyone else (e.g. `start-dev --join=Player`) |
+| `collections` | `null` | Document names whose ids are compared, e.g. `[ "Actor" "Token" ]`; `null` compares all but `Setting` and `FogExploration` |
+| `allowedErrors` | `[ ]` | Regular expressions for console and uncaught errors that don't fail a suite; `[ "." ]` allows all |
+| `timeout` | `180000` | Limit per suite, 1–3600000 milliseconds |
+
+```sh
+start-dev test
+start-dev test --suite=smoke --suite=rolls --verbose
+start-dev test --timeout=60000 --json > report.json
+```
+
+[Write a suite](docs/live-verification.md#write-a-suite) describes the module format.
+esbuild, which comes with this flake, bundles each suite with its imports in memory.
+
+Before loading a suite, the runner requires a ready session, exactly one tab on `/game`,
+the session's world, the configured system (and active module), the pinned Foundry
+generation, and the `role`. After it, even if it failed, the runner compares the world with
+its state before: the ids of the documents in `collections`, open windows (after
+waiting up to three seconds for them to close), and the values of `settings`. It only
+reports what is left over, missing or changed. Changes to other settings go unnoticed.
+
+Suites run in the world the session uses, including one chosen with `FOUNDRY_WORLD`.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Every suite passed; skipped checks are listed |
+| 1 | A check, a suite or its cleanup failed, or a suite could not run |
+| 2 | No session runs |
+
+"No suite was run" means that nothing reached the world. "Cleanup unconfirmed" means the
+suite timed out, was interrupted or lost its connection, and may still be running, or
+that the comparison itself failed. The remaining suites are not started. Inspect the world before trying again.
+
+`--json` prints one object, also on failure: `suites`, in order, each with `suite` and
+`status` (`passed`, `failed` or `not-run`). A suite that returned a result also has
+`checks`, `errors`, `cleanup`, `skipped` and `notes`. If the run stopped early, the reason
+is in an `error`: on the suite if its cleanup is unconfirmed, otherwise at the top level.
+
+### Building packs while a world is open
+
+Foundry keeps a running world's packs open, and rebuilding them underneath it can corrupt
+them. `foundry-packs-in-use` lets a build script refuse:
+
+```sh
+foundry-packs-in-use build/packs && node tools/build-packs.mjs
+```
+
+It exits 1 and names the packs if a process holds the `LOCK` file of any pack in that
+directory open, 0 if none does or the directory does not exist, and 2 for wrong usage. It
+is on PATH in the dev shell, with or without `development`, and in the commands
+`start-dev` runs; elsewhere, such as in CI, it is not. It reads `/proc`, so on macOS it
+only warns and exits 0. It cannot see processes of other users. It is a check, not a lock: a world opened later is not noticed.
+
 ## Development workflow
 
 This section assumes a project with `development` configured, as above.
@@ -389,6 +489,9 @@ A project uses the foundry-dev revision pinned in its `flake.lock`. To update it
 nix flake update foundry-dev
 direnv reload                 # or leave the shell and run nix develop again
 ```
+
+The shell creates a `foundry-dev-docs` link in the Git root. Add `/foundry-dev-docs` to an
+older project's `.gitignore`.
 
 Stop a running `start-dev` first, then start it again from the new shell.
 
@@ -439,9 +542,12 @@ Then:
   the joined user.
 - **Publish edits** with `reload` or `restart-world`, as in the table above, and
   check the exit code instead of waiting a fixed time. The tab keeps its page id.
+- **Run the project's suites** with `start-dev test --json`.
 - **Find client errors** with `grep -F '[browser]' "$LOG"`.
 - **Check for an existing session** with `start-dev status` before starting one:
   it may be the user's.
+
+More in [Verifying a change in a running Foundry](docs/live-verification.md).
 
 | Exit code | `status` | `reload` | `restart-world` |
 | --- | --- | --- | --- |
@@ -484,5 +590,6 @@ argument forwarding, invalid ports, launches outside Git, and API link safety.
 Development checks exercise generated system/module launchers, configuration
 validation, and the Node.js launcher tests, including mocked HTTP and CDP
 activation flows. They do not start a licensed Foundry server.
-Run the runtime tests directly with `node --test tools/start-dev.test.mjs`. The lock file was copied from
+Run the runtime tests directly with `node --test tools/*.test.mjs`; tests that bundle
+suites are skipped if `esbuild` is not on PATH. The lock file was copied from
 flexible-d6 to preserve its toolchain baseline.

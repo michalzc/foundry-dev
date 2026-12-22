@@ -17,6 +17,22 @@
     {
       lib.mkFoundryEnvironment = import ./lib/mk-foundry-environment.nix { inherit nixpkgs; };
       formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt);
+      devShells = forAllSystems (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+        in
+        {
+          default = pkgs.mkShell {
+            packages = [
+              pkgs.nil
+              pkgs.nixd
+              pkgs.nixfmt
+              pkgs.gh
+            ];
+          };
+        }
+      );
       checks = forAllSystems (
         system:
         import ./tests {

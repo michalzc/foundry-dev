@@ -23,6 +23,19 @@ let
   };
   nodejs = pkgs.${"nodejs_${toString nodejsMajor}"};
   package = pkgs.callPackage ../nix/foundryvtt { inherit nodejs; } foundry;
+  # The runtime files import each other, so they share one store directory.
+  tools = pkgs.lib.fileset.toSource {
+    root = ../tools;
+    fileset = pkgs.lib.fileset.fileFilter (
+      file: file.hasExt "mjs" && !(pkgs.lib.hasSuffix ".test.mjs" file.name)
+    ) ../tools;
+  };
+  packsInUse = pkgs.writeShellApplication {
+    name = "foundry-packs-in-use";
+    text = ''
+      exec ${nodejs}/bin/node ${tools}/packs-in-use.mjs "$@"
+    '';
+  };
   launcher = pkgs.writeShellApplication {
     name = "start-foundry";
     runtimeInputs = [
@@ -73,9 +86,11 @@ let
         "dev"
       ],
       browserProfile ? ".dev/chromium",
+      browserArgs ? [ ],
       debugPort ? 9222,
       autoJoin ? null,
       watchReady ? { },
+      test ? null,
     }:
     let
       slug = value: builtins.isString value && builtins.match "[a-z0-9]+(-[a-z0-9]+)*" value != null;
@@ -86,6 +101,13 @@ let
         && builtins.all builtins.isString value
         && builtins.head value != "";
       nonempty = value: builtins.isString value && value != "";
+      browserSwitch =
+        value:
+        builtins.isString value
+        && builtins.match "--[a-z].*" value != null
+        &&
+          builtins.match "--(remote-debugging-.*|(user-data-dir|start-dev-session|headless)(=.*)?)" value
+          == null;
       watchSettings =
         value:
         builtins.isAttrs value
@@ -101,6 +123,57 @@ let
             ]
             && nonempty value.${name}
         ) (builtins.attrNames value);
+      # Checks and completes development.test.
+      testSettings =
+        {
+          suites,
+          default ? builtins.attrNames suites,
+          settings ? [ ],
+          role ? "gm",
+          collections ? null,
+          allowedErrors ? [ ],
+          timeout ? 180000,
+        }:
+        assert pkgs.lib.assertMsg (
+          builtins.isAttrs suites
+          && suites != { }
+          && builtins.all slug (builtins.attrNames suites)
+          && builtins.all nonempty (builtins.attrValues suites)
+        ) "development.test.suites must map lowercase slugs to file paths given as strings";
+        assert pkgs.lib.assertMsg (
+          builtins.isList default
+          && default != [ ]
+          && builtins.all (name: builtins.isString name && suites ? ${name}) default
+        ) "development.test.default must be a nonempty list of configured suites";
+        assert pkgs.lib.assertMsg (
+          builtins.isList settings
+          && builtins.all (name: builtins.isString name && builtins.match "[^.]+\\..+" name != null) settings
+        ) "development.test.settings must be a list of \"namespace.key\" strings";
+        assert pkgs.lib.assertMsg (builtins.elem role [
+          "gm"
+          "player"
+        ]) "development.test.role must be gm or player";
+        assert pkgs.lib.assertMsg (
+          collections == null || builtins.isList collections && builtins.all nonempty collections
+        ) "development.test.collections must be null or a list of document names";
+        assert pkgs.lib.assertMsg (
+          builtins.isList allowedErrors && builtins.all nonempty allowedErrors
+        ) "development.test.allowedErrors must be a list of nonempty regular expressions";
+        assert pkgs.lib.assertMsg (
+          builtins.isInt timeout && timeout >= 1 && timeout <= 3600000
+        ) "development.test.timeout must be 1–3600000 milliseconds";
+        {
+          inherit
+            suites
+            default
+            settings
+            role
+            collections
+            allowedErrors
+            timeout
+            ;
+          esbuild = "${pkgs.esbuild}/bin/esbuild";
+        };
     in
     assert pkgs.lib.assertMsg (builtins.elem packageType [
       "system"
@@ -120,6 +193,8 @@ let
     assert pkgs.lib.assertMsg (
       autoJoin == null || nonempty autoJoin
     ) "development.autoJoin must be null or a nonempty user name";
+    assert pkgs.lib.assertMsg (builtins.isList browserArgs && builtins.all browserSwitch browserArgs)
+      "development.browserArgs must be a list of --switches, without those start-dev sets: --remote-debugging-*, --user-data-dir, --start-dev-session and --headless";
     assert pkgs.lib.assertMsg (watchSettings watchReady)
       "development.watchReady may only set start, ok and error, as nonempty regular expressions, and wait, as 0–60000 milliseconds";
     assert pkgs.lib.assertMsg (port >= 1024) "start-dev requires a Foundry port of at least 1024";
@@ -134,11 +209,13 @@ let
         buildCommand
         watchCommand
         browserProfile
+        browserArgs
         debugPort
         autoJoin
         watchReady
         port
         ;
+      test = if test == null then null else testSettings test;
       foundryVersion = foundry.version;
       foundryLauncher = "${launcher}/bin/start-foundry";
       git = "${pkgs.git}/bin/git";
@@ -151,10 +228,11 @@ let
     runtimeInputs = [
       nodejs
       launcher
+      packsInUse
       pkgs.git
     ];
     text = ''
-      exec ${nodejs}/bin/node ${../tools/start-dev.mjs} ${configFile} "$@"
+      exec ${nodejs}/bin/node ${tools}/start-dev.mjs ${configFile} "$@"
     '';
   };
   devShell = pkgs.mkShell {
@@ -162,6 +240,7 @@ let
       nodejs
       package
       launcher
+      packsInUse
     ]
     ++ pkgs.lib.optional (development != null) devLauncher
     ++ extraPackages;
@@ -182,6 +261,7 @@ let
         }
         foundryDevLink foundryvtt-api "$FOUNDRY_APP_PATH"
         foundryDevLink foundryvtt-api.md "${../docs/foundry-sources.md}"
+        foundryDevLink foundry-dev-docs "${../docs}"
         unset -f foundryDevLink
       fi
       unset repositoryRoot
@@ -191,7 +271,12 @@ let
   };
 in
 {
-  inherit package launcher devShell;
+  inherit
+    package
+    launcher
+    packsInUse
+    devShell
+    ;
   app = {
     type = "app";
     program = "${launcher}/bin/start-foundry";

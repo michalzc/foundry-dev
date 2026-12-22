@@ -140,20 +140,25 @@ export function controlRequest(path, command) {
   });
 }
 
-function live(state) {
+export function live(state) {
   return Number.isInteger(state?.pid) && state.pid > 0 && processRunning(state.pid);
+}
+
+// Why the state file does not describe a running session.
+export function notRunning(state, file) {
+  return state ? `Stale state file: process ${state.pid} is not running.` : `start-dev is not running: ${file} does not exist.`;
 }
 
 // Exit codes: 0 ready, 1 still starting, 2 not running or stale.
 export async function reportStatus(file) {
   const state = await readState(file);
   if (!state) {
-    console.error(`start-dev is not running: ${file} does not exist.`);
+    console.error(notRunning(state, file));
     return 2;
   }
   console.log(JSON.stringify(state, null, 2));
   if (!live(state)) {
-    console.error(`Stale state file: process ${state.pid} is not running.`);
+    console.error(notRunning(state, file));
     return 2;
   }
   return state.ready === true ? 0 : 1;
@@ -379,16 +384,20 @@ export function createWorldRequest(major, world, title, system) {
   return major >= 14 ? ['/create', { ...body, launch: false }] : ['/setup', body];
 }
 
-async function foundryTab(debugPort, base) {
+export async function browserTabs(debugPort) {
   const response = await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(5000) });
-  const tabs = await response.json();
+  return response.json();
+}
+
+async function foundryTab(debugPort, base) {
+  const tabs = await browserTabs(debugPort);
   const tab = tabs.find(tab => tab.type === 'page' && (tab.url === base || tab.url.startsWith(`${base}/`)));
   if (!tab?.webSocketDebuggerUrl) throw new Error(`Foundry tab not found. Open ${base}/join in Chromium.`);
   return tab;
 }
 
-export async function browserCall(debugPort, base, method, params = {}) {
-  const tab = await foundryTab(debugPort, base);
+// Sends one command to a tab. `onSent` runs once the browser may have received it.
+export async function tabCall(tab, method, params = {}, { timeout = 10000, signal, onSent } = {}) {
   const socket = new WebSocket(tab.webSocketDebuggerUrl);
   return new Promise((accept, reject) => {
     let settled = false;
@@ -396,12 +405,19 @@ export async function browserCall(debugPort, base, method, params = {}) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
       socket.close();
       if (error) reject(error);
       else accept(result);
     };
-    const timer = setTimeout(() => finish(new Error('Browser command timed out.')), 10000);
-    socket.addEventListener('open', () => socket.send(JSON.stringify({ id: 1, method, params })));
+    const abort = () => finish(signal.reason);
+    signal?.addEventListener('abort', abort, { once: true });
+    const timer = setTimeout(() => finish(new Error('Browser command timed out.')), timeout);
+    socket.addEventListener('open', () => {
+      if (settled) return;
+      onSent?.();
+      socket.send(JSON.stringify({ id: 1, method, params }));
+    });
     socket.addEventListener('message', event => {
       let message;
       try { message = JSON.parse(event.data); }
@@ -413,6 +429,10 @@ export async function browserCall(debugPort, base, method, params = {}) {
     socket.addEventListener('error', () => finish(new Error('Browser command failed.')), { once: true });
     socket.addEventListener('close', () => finish(new Error('Browser connection closed.')), { once: true });
   });
+}
+
+export async function browserCall(debugPort, base, method, params = {}) {
+  return tabCall(await foundryTab(debugPort, base), method, params);
 }
 
 // A console argument as text. Errors are described by their stack.
@@ -607,34 +627,59 @@ export async function shutDownBrowserWorld(debugPort, base) {
     if (/Execution context was destroyed|Inspected target navigated/.test(error.message)) return true;
     throw error;
   }
-  if (result.exceptionDetails) {
-    throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
-  }
-  const value = result.result?.value;
+  const value = evaluatedValue(result);
   if (value?.status >= 400) throw new Error(`Foundry refused to return the world to Setup (HTTP ${value.status}).`);
   return value?.state === 'sent';
 }
 
-function retryable(error) {
-  return /Execution context was destroyed|Cannot find context|Foundry tab not found/.test(error.message);
+// The value of a Runtime.evaluate answer; throws what the page threw.
+export function evaluatedValue({ exceptionDetails, result }) {
+  if (exceptionDetails) throw new Error(exceptionDetails.exception?.description || exceptionDetails.text);
+  return result?.value;
+}
+
+// Evaluates the expression in the Foundry tab. Returns undefined while the tab navigates.
+async function tryEvaluate(debugPort, base, expression) {
+  let answer;
+  try {
+    answer = await browserCall(debugPort, base, 'Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+  } catch (error) {
+    if (/Execution context was destroyed|Cannot find context|Foundry tab not found/.test(error.message)) return undefined;
+    throw error;
+  }
+  return evaluatedValue(answer);
 }
 
 // Evaluates the expression in the Foundry tab until it returns { state: 'ready' },
 // treating a navigation in progress as not ready yet.
 async function evaluateUntilReady(debugPort, base, expression, waitFor, timeout) {
   await waitFor(async () => {
-    let result;
-    try {
-      result = await browserCall(debugPort, base, 'Runtime.evaluate', { expression, returnByValue: true });
-    } catch (error) {
-      if (retryable(error)) return false;
-      throw error;
-    }
-    if (result.exceptionDetails) {
-      throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
-    }
-    return result.result?.value?.state === 'ready';
+    return (await tryEvaluate(debugPort, base, expression))?.state === 'ready';
   }, timeout);
+}
+
+// Serialized into the browser; keep all dependencies in the arguments.
+export function webglAvailable(page) {
+  return ['webgl2', 'webgl'].some(name => {
+    try { return Boolean(page.document.createElement('canvas').getContext(name)); }
+    catch { return false; }
+  });
+}
+
+// Whether the Foundry tab can use WebGL. Retries a refusal for `grace` ms, because
+// the browser's GPU process may still be starting.
+export async function browserWebGL(debugPort, base, waitFor, grace = 3000) {
+  const expression = `(${webglAvailable.toString()})(window)`;
+  let available = false;
+  let deadline;
+  await waitFor(async () => {
+    const value = await tryEvaluate(debugPort, base, expression);
+    if (value === undefined) return false;
+    available = value === true;
+    deadline ??= Date.now() + grace;
+    return available || Date.now() >= deadline;
+  }, 30000);
+  return available;
 }
 
 function joinExpression(user) {
@@ -687,7 +732,7 @@ export async function reloadSession(file, options = {}) {
   const since = Date.now();
   const state = await readState(file);
   if (!live(state)) {
-    console.error(state ? `Stale state file: process ${state.pid} is not running.` : `start-dev is not running: ${file} does not exist.`);
+    console.error(notRunning(state, file));
     return 2;
   }
   if (state.ready !== true) {
@@ -713,7 +758,7 @@ export async function reloadSession(file, options = {}) {
 export async function restartSession(file) {
   const state = await readState(file);
   if (!live(state)) {
-    console.error(state ? `Stale state file: process ${state.pid} is not running.` : `start-dev is not running: ${file} does not exist.`);
+    console.error(notRunning(state, file));
     return 2;
   }
   if (!state.control) {
@@ -730,17 +775,7 @@ export async function enableBrowserModule(debugPort, base, config, waitFor, join
   let reloaded = false;
   await waitFor(async () => {
     const expression = `(${activateModule.toString()})(${JSON.stringify(config)}, typeof game === 'undefined' ? undefined : game, typeof foundry === 'undefined' ? undefined : foundry.utils)`;
-    let result;
-    try {
-      result = await browserCall(debugPort, base, 'Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
-    } catch (error) {
-      if (retryable(error)) return false;
-      throw error;
-    }
-    if (result.exceptionDetails) {
-      throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
-    }
-    const status = result.result?.value;
+    const status = await tryEvaluate(debugPort, base, expression);
     if (status?.state === 'reload') {
       if (reloaded) throw new Error('Module activation did not persist after reload.');
       await browserCall(debugPort, base, 'Page.reload');
@@ -757,11 +792,12 @@ export async function enableBrowserModule(debugPort, base, config, waitFor, join
   }, 600000);
 }
 
+export const TEST_USAGE = 'start-dev test [--suite=<name>]... [--timeout=<ms>] [--verbose | --json]';
 const HEADLESS_SWITCHES = ['--headless=new', '--window-size=1400,900'];
 
 export async function main(config, args = process.argv.slice(3)) {
   if (args.includes('--help')) {
-    console.log('Usage: start-dev [--watch] [--join[=<user>]] [--headless]\n       start-dev status\n       start-dev cleanup\n       start-dev reload\n       start-dev restart-world\nEnvironment: CHROMIUM_BIN, CHROMIUM_DEBUG_PORT, CHROMIUM_HEADLESS, FOUNDRY_WORLD, FOUNDRY_PORT, FOUNDRY_DATA_PATH\nOptional setup credentials: FOUNDRY_ADMIN_USERNAME, FOUNDRY_ADMIN_PASSWORD');
+    console.log(`Usage: start-dev [--watch] [--join[=<user>]] [--headless]\n       start-dev status\n       start-dev cleanup\n       start-dev reload\n       start-dev restart-world\n       ${TEST_USAGE}\nEnvironment: CHROMIUM_BIN, CHROMIUM_DEBUG_PORT, CHROMIUM_HEADLESS, FOUNDRY_WORLD, FOUNDRY_PORT, FOUNDRY_DATA_PATH\nOptional setup credentials: FOUNDRY_ADMIN_USERNAME, FOUNDRY_ADMIN_PASSWORD`);
     return;
   }
   if (args[0] === 'status') {
@@ -781,6 +817,11 @@ export async function main(config, args = process.argv.slice(3)) {
   if (args[0] === 'restart-world') {
     if (args.length > 1) throw new Error('Unknown argument. Use --help.');
     return restartSession(stateFile(await repositoryRoot(config.git), config.browserProfile));
+  }
+  if (args[0] === 'test') {
+    const { testSession } = await import('./foundry-test.mjs');
+    const root = await repositoryRoot(config.git);
+    return testSession(config, root, stateFile(root, config.browserProfile), args.slice(1));
   }
   if (args.some(arg => !['--watch', '--join', '--headless'].includes(arg) && !arg.startsWith('--join='))) {
     throw new Error('Unknown argument. Use --help.');
@@ -1095,6 +1136,7 @@ export async function main(config, args = process.argv.slice(3)) {
       catch { return false; }
     });
     start(chromium, [
+      ...(config.browserArgs ?? []),
       `--remote-debugging-port=${debugPort}`, '--remote-debugging-address=127.0.0.1',
       `--user-data-dir=${profile}`, '--no-first-run',
       ...(headless ? HEADLESS_SWITCHES : []), `${SESSION_SWITCH}=${session}`, base,
@@ -1106,6 +1148,11 @@ export async function main(config, args = process.argv.slice(3)) {
       } catch { return false; }
     });
     followBrowser(debugPort, base, browserLog.signal);
+    if (!await browserWebGL(debugPort, base, waitFor)) {
+      const reason = 'Chromium has no WebGL (neither webgl2 nor webgl), which every Foundry page needs to load.';
+      if (headless) throw new Error(`${reason} Give it GPU access, e.g. development.browserArgs = [ "--enable-gpu" ], or run start-dev without headless mode. See "WebGL" in the foundry-dev README.`);
+      console.error(`Warning: ${reason} See "WebGL" in the foundry-dev README.`);
+    }
     await launchWorld(Boolean(existing), 600000);
     await openWorld();
     if (state.watch) await startWatcher();
@@ -1131,6 +1178,11 @@ export async function main(config, args = process.argv.slice(3)) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   readFile(process.argv[2], 'utf8').then(JSON.parse).then(config => main(config))
-    .then(code => { if (code) process.exitCode = code; })
+    .then(code => {
+      if (code) process.exitCode = code;
+      // An abandoned suite's connection stays open until a busy tab answers, so
+      // exit once the report is written.
+      if (process.argv[3] === 'test') process.stdout.write('', () => process.stderr.write('', () => process.exit()));
+    })
     .catch(error => { console.error(error.message); process.exitCode = 1; });
 }

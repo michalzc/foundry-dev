@@ -71,6 +71,8 @@ let
         grep 'Build failed' log
         if CHROMIUM_BIN=true start-dev --unknown > log 2>&1; then exit 1; fi
         grep 'Unknown argument' log
+        if start-dev test > log 2>&1; then exit 1; fi
+        grep 'No suites are configured' log
         if start-dev status > log 2>&1; then exit 1; fi
         grep 'start-dev is not running' log
         cd "$TMPDIR"
@@ -141,6 +143,7 @@ let
           pkgs.git
           pkgs.nodejs_24
           launcher
+          env.packsInUse
         ];
       }
       ''
@@ -154,8 +157,18 @@ let
         test "$CUSTOM_HOOK" = loaded
         test "$(readlink "$root/foundryvtt-api")" = "$FOUNDRY_APP_PATH"
         grep -q "Finding things in Foundry's sources" "$root/foundryvtt-api.md"
+        test -f "$root/foundry-dev-docs/live-verification.md"
         if declare -F foundryDevLink; then exit 1; fi
         test -f "$FOUNDRY_APP_PATH/main.js"
+        mkdir -p "packs dir/weapons"
+        foundry-packs-in-use "packs dir"
+        exec 9> "packs dir/weapons/LOCK"
+        if [[ -d /proc/self/fd ]]; then
+          if foundry-packs-in-use "packs dir" 2> log; then exit 1; fi
+          grep 'Foundry has weapons open' log
+        fi
+        exec 9>&-
+        foundry-packs-in-use "packs dir"
         start-foundry > args.json
         node -e 'const a=require("./args.json"); if (JSON.stringify(a)!==JSON.stringify(["--port=32000","--dataPath="+process.argv[1]+"/foundryvtt-data","--noupnp"])) process.exit(1)' "$root"
         test -d "$root/foundryvtt-data"
@@ -172,14 +185,50 @@ let
         echo mine > "$root/foundryvtt-api.md"
         source ${hook}
         test "$(cat "$root/foundryvtt-api.md")" = mine
+        rm "$root/foundry-dev-docs"
+        mkdir "$root/foundry-dev-docs"
+        source ${hook}
+        test ! -L "$root/foundry-dev-docs"
+        test -z "$(ls -A "$root/foundry-dev-docs")"
         cd "$TMPDIR"
         unset FOUNDRY_DATA_PATH
         if start-foundry; then exit 1; fi
         FOUNDRY_DATA_PATH="$TMPDIR/standalone" start-foundry > /dev/null
         touch "$out"
       '';
+  runtimeCheck =
+    name: filter: files:
+    pkgs.runCommand "start-dev-runtime-${name}-tests"
+      {
+        nativeBuildInputs = [
+          pkgs.nodejs_24
+          pkgs.esbuild
+        ];
+        # Bundling tests are skipped without esbuild; here they must run.
+        REQUIRE_ESBUILD = "1";
+      }
+      ''
+        node --test --test-reporter=tap ${filter} ${../tools}/${files} | tee log
+        # A filter that matches no test would pass.
+        grep -q '^# pass [1-9]' log
+        touch "$out"
+      '';
+  sessionChecks = pkgs.lib.mapAttrs' (
+    name: pattern:
+    pkgs.lib.nameValuePair "development-runtime-${name}" (
+      runtimeCheck name ''--test-name-pattern="${pattern}"'' "start-dev.test.mjs"
+    )
+  ) sessions;
+  sessions = {
+    system-14 = "Foundry 14.368: a session of a system";
+    module-14 = "Foundry 14.368: a session of a module";
+    system-13 = "Foundry 13.351: a session of a system";
+    module-13 = "Foundry 13.351: a session of a module";
+    webgl = "a session without WebGL";
+  };
 in
-{
+sessionChecks
+// {
   development-system = developmentCheck "system" "14.999";
   development-module = developmentCheck "module" "14.999";
   development-system-13 = developmentCheck "system" "13.999";
@@ -199,16 +248,94 @@ in
     assert !(accepts (validConfig // { watchReady.wait = "3000"; }));
     assert !(accepts (validConfig // { watchReady.wait = -1; }));
     assert !(accepts (validConfig // { watchReady.wait = 60001; }));
-    pkgs.runCommand "start-dev-config-validation" { } "touch $out";
-  development-runtime =
-    pkgs.runCommand "start-dev-runtime-tests"
-      {
-        nativeBuildInputs = [ pkgs.nodejs_24 ];
+    assert accepts (validConfig // { browserArgs = [ "--enable-gpu" ]; });
+    assert !(accepts (validConfig // { browserArgs = "--enable-gpu"; }));
+    assert !(accepts (validConfig // { browserArgs = [ "about:blank" ]; }));
+    assert !(accepts (validConfig // { browserArgs = [ "--headless=new" ]; }));
+    assert !(accepts (validConfig // { browserArgs = [ "--user-data-dir=/tmp" ]; }));
+    assert !(accepts (validConfig // { browserArgs = [ "--remote-debugging-port=1" ]; }));
+    assert accepts (validConfig // { test.suites.smoke = "tests/smoke.mjs"; });
+    assert accepts (
+      validConfig
+      // {
+        test = {
+          suites.smoke = "tests/smoke.mjs";
+          default = [ "smoke" ];
+          settings = [ "core.diceConfiguration" ];
+          role = "player";
+          collections = [ "Actor" ];
+          allowedErrors = [ "WebGL" ];
+          timeout = 1000;
+        };
       }
-      ''
-        node --test ${../tools}/start-dev.test.mjs
-        touch "$out"
-      '';
+    );
+    assert
+      !(accepts (
+        validConfig
+        // {
+          test = {
+            suites.smoke = "a.mjs";
+            role = "admin";
+          };
+        }
+      ));
+    assert
+      !(accepts (
+        validConfig
+        // {
+          test = {
+            suites.smoke = "a.mjs";
+            collections = "Actor";
+          };
+        }
+      ));
+    assert
+      !(accepts (
+        validConfig
+        // {
+          test = {
+            suites.smoke = "a.mjs";
+            allowedErrors = [ "" ];
+          };
+        }
+      ));
+    assert !(accepts (validConfig // { test.suites = { }; }));
+    assert !(accepts (validConfig // { test.suites."Not a slug" = "a.mjs"; }));
+    assert !(accepts (validConfig // { test.suites.smoke = ""; }));
+    assert
+      !(accepts (
+        validConfig
+        // {
+          test = {
+            suites.smoke = "a.mjs";
+            default = [ "other" ];
+          };
+        }
+      ));
+    assert
+      !(accepts (
+        validConfig
+        // {
+          test = {
+            suites.smoke = "a.mjs";
+            settings = [ "theme" ];
+          };
+        }
+      ));
+    assert
+      !(accepts (
+        validConfig
+        // {
+          test = {
+            suites.smoke = "a.mjs";
+            timeout = 0;
+          };
+        }
+      ));
+    pkgs.runCommand "start-dev-config-validation" { } "touch $out";
+  # The session tests take about 20 seconds each, so each has its own derivation
+  # and they build in parallel.
+  development-runtime = runtimeCheck "other" ''--test-skip-pattern="a session "'' "*.test.mjs";
   foundry-13 = check "13.999" ".";
   foundry-14 = check "14.999" "resources/app";
 }

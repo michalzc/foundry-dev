@@ -1,0 +1,109 @@
+# Verifying a change in a running Foundry
+
+For people and coding agents working on a project with `development` configured.
+Commands and options are in the [foundry-dev README](https://github.com/michalzc/foundry-dev#readme);
+the dev shell links this directory as `foundry-dev-docs`.
+
+## Start or attach
+
+Run `start-dev status` first: 0 is ready, 1 is starting or restarting the world, 2 is
+no session.
+
+- **Nothing runs:** also check that nothing answers on the Foundry port, since
+  `start-foundry` leaves no state file. Then start
+  `start-dev --headless --join --watch` in the background with its output in a log.
+- **A session you did not start** is somebody's work. Attach to it, but ask before
+  reloading or restarting it or running suites that change the world, and never stop it.
+- **`status` reports a stale PID:** a sandbox can hide live processes. Repeat it
+  outside the sandbox and look the PID up with `ps -p <pid> -o pid,args`. Run
+  `start-dev cleanup` only once the launcher is confirmed gone, and keep the state
+  file, because cleanup needs it.
+- **`flake.nix` or `flake.lock` changed:** `start-dev` on PATH stays the old one until
+  the shell reloads. `nix run .#start-dev --` always uses the current one.
+
+Verify in the mode you report. A visible and a headless browser differ, for example in
+WebGL.
+
+## Attach a DevTools client
+
+Chromium listens on `http://127.0.0.1:<debugPort>`, 9222 by default. For the Chrome
+DevTools MCP server, pass `--browser-url=http://127.0.0.1:9222`. Changing
+`CHROMIUM_DEBUG_PORT` means changing that URL too. Keep the port on loopback: it gives
+full control of the browser.
+
+Find the tab ending in `/game` with `list_pages`, and check what it is before changing
+anything:
+
+```js
+() => ({ ready: game.ready, version: game.version, world: game.world.id,
+  system: game.system.id, gm: game.user.isGM })
+```
+
+`start-dev reload` and `restart-world` keep the page id. A browser restart changes it.
+
+## Drive the UI
+
+- Start every script that follows a reload by waiting for `game.ready`, and define its
+  helpers inside it: a reload clears `window`.
+- Click elements inside the sheet, as a user would. Any update of the actor or its
+  items can render the sheet again, so query elements again afterwards.
+- For inputs, set the value and dispatch a bubbling `change` (or `input`) event.
+  Setting a value and then blurring fires no `change`. For Enter, Tab or blur
+  behaviour, focus the field and type with the DevTools client.
+- Right-click actions listen for `auxclick` with `button: 2`, not `contextmenu`.
+- Find an open window by class and document in `foundry.applications.instances`, not by
+  a guessed id.
+- `createEmbeddedDocuments` may return documents in another order than requested. Pick
+  them by type or name.
+- Change only documents you created, and delete them by the ids you got back. Read a
+  setting before changing it, and restore it.
+
+## Check the result
+
+- Compare prepared values (`actor.system`) and stored data (`actor.toObject()`).
+- Errors from startup and reloads are in the session's log as `[browser]` lines.
+  Warnings are not; list those with the DevTools client.
+- `take_snapshot` on `/game` includes the whole chat log. Read state with
+  `evaluate_script`, and return only the values you compare.
+- For screenshots, set a viewport with `emulate` (`1400x900x1`) and clear it when done.
+  `resize_page` resizes the user's real window. JPEG at quality 70 is about a tenth of
+  the PNG's size.
+- Report the date, Foundry version, world, browser mode, what you observed, and what
+  you did not check.
+
+## Write a suite
+
+`start-dev test` runs the suites configured in `development.test`. A suite is a
+JavaScript or TypeScript module with a default export:
+
+```js
+import { sheetOpened } from './helpers.mjs';
+
+export default async ({ check, defer, until, skip, note }) => {
+  const actor = await Actor.create({ name: 'QA smoke', type: 'character' }, { renderSheet: false });
+  defer(() => actor.delete());
+  await actor.sheet.render({ force: true });
+  defer(() => actor.sheet.close());
+  await until(() => sheetOpened(actor), 5000, 'the character sheet');
+  check('sheet has a name field', actor.sheet.element.querySelector('[name=name]'));
+};
+```
+
+| Function | Purpose |
+| --- | --- |
+| `check(name, ok, detail)` | Records a result; the suite continues. Returns whether it passed. |
+| `defer(task)` | Runs after the suite, last one first, even if the suite failed. |
+| `until(condition, timeout, description)` | Waits for a truthy value and returns it. Throws after `timeout` ms (5000 by default). |
+| `skip(name, reason)` | Reports something that was not checked. |
+| `note(key, value)` | Adds a JSON value to the report. |
+
+- Register each `defer` right after creating what it removes.
+- A `console.error`, an uncaught error or an unhandled rejection fails the suite,
+  unless it matches `development.test.allowedErrors`.
+- Afterwards the runner compares the ids of world documents, scene tokens (or only
+  the configured `collections`) and open windows, and the values of the configured settings, with those before. It reports differences and
+  never repairs them. Edits to existing documents are not detected.
+- Suites run in the joined tab. Keep it idle, and other users offline: what they
+  create meanwhile is reported as left over.
+- After "Cleanup unconfirmed", the suite may still be running. Look for its documents,
+  and check whose they are before deleting any.
