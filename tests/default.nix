@@ -199,6 +199,12 @@ in
     assert !(accepts (validConfig // { watchReady.wait = "3000"; }));
     assert !(accepts (validConfig // { watchReady.wait = -1; }));
     assert !(accepts (validConfig // { watchReady.wait = 60001; }));
+    assert accepts (validConfig // { browserArgs = [ "--enable-gpu" ]; });
+    assert !(accepts (validConfig // { browserArgs = "--enable-gpu"; }));
+    assert !(accepts (validConfig // { browserArgs = [ "about:blank" ]; }));
+    assert !(accepts (validConfig // { browserArgs = [ "--headless=new" ]; }));
+    assert !(accepts (validConfig // { browserArgs = [ "--user-data-dir=/tmp" ]; }));
+    assert !(accepts (validConfig // { browserArgs = [ "--remote-debugging-port=1" ]; }));
     pkgs.runCommand "start-dev-config-validation" { } "touch $out";
   development-runtime =
     pkgs.runCommand "start-dev-runtime-tests"
@@ -206,7 +212,7 @@ in
         nativeBuildInputs = [ pkgs.nodejs_24 ];
       }
       ''
-        node --test ${../tools}/start-dev.test.mjs
+        node --test ${../tools}/*.test.mjs
         touch "$out"
       '';
   foundry-13 = check "13.999" ".";

@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { activateModule, browserError, browserLines, buildTracker, controlRequest, controlServer, createWorldRequest, enableBrowserModule, executable, followBrowser, foundryClient, holdsFiles, joinBrowserWorld, joinWorld, lineSplitter, linkPackage, main, plainText, port, readState, reloadBrowser, reloadSession, reportStatus, restartSession, SESSION_SWITCH, SESSION_VARIABLE, shutDownBrowserWorld, shutDownWorld, stackFrame, stateFile, stopStaleSession, waitForBuild, watchPatterns, writeState } from './start-dev.mjs';
+import { activateModule, browserError, browserLines, browserWebGL, buildTracker, controlRequest, controlServer, createWorldRequest, enableBrowserModule, executable, followBrowser, foundryClient, holdsFiles, joinBrowserWorld, joinWorld, lineSplitter, linkPackage, main, plainText, port, readState, reloadBrowser, reloadSession, reportStatus, restartSession, SESSION_SWITCH, SESSION_VARIABLE, shutDownBrowserWorld, shutDownWorld, stackFrame, stateFile, stopStaleSession, waitForBuild, watchPatterns, webglAvailable, writeState } from './start-dev.mjs';
 
 async function temporary(t) {
   const root = await mkdtemp(join(tmpdir(), 'foundry dev launcher '));
@@ -78,7 +78,8 @@ test('Foundry HTTP client preserves cookies and sends same-origin POST requests 
   assert.equal((await request('/create', { action: 'createWorld' })).status, 200);
 });
 
-for (const [packageType, foundryVersion] of [['system', '14.368'], ['module', '14.368'], ['system', '13.351'], ['module', '13.351']]) test(`Foundry ${foundryVersion} ${packageType} session builds, creates/reuses a world, watches, and cleans up`, { timeout: 30000 }, async t => {
+// A project with fake npm, git, Foundry and Chromium executables, which record what they do in `events`.
+async function sessionFixture(t, packageType, foundryVersion) {
   const root = await temporary(t);
   await mkdir(join(root, 'tools'));
   await mkdir(join(root, 'bin'));
@@ -90,7 +91,7 @@ for (const [packageType, foundryVersion] of [['system', '14.368'], ['module', '1
     worldTitle: 'Example Development', worldSystem: 'example-system', outputDirectory: 'output with spaces',
     buildCommand: ['npm', 'compile', '--custom'], watchCommand: ['npm', 'watch', '--custom'],
     browserProfile: '.dev/chromium', port: 32000, debugPort: 9222, foundryVersion,
-    foundryLauncher: join(root, 'bin', 'start-foundry'),
+    foundryLauncher: join(root, 'bin', 'start-foundry'), browserArgs: ['--enable-gpu'],
   }));
   await command(join(root, 'bin', 'npm'), `
 const fs = require('node:fs');
@@ -183,8 +184,9 @@ server.on('upgrade', (req,socket) => {
       const event = Buffer.from(JSON.stringify({method:'Runtime.consoleAPICalled',params:{type:'error',timestamp:1,args:[{type:'string',value:'x'}]}}));
       return socket.write(Buffer.concat([Buffer.from([129,event.length]),event]));
     }
-    fs.appendFileSync('events', 'cdp ' + message.method + '\\n');
+    fs.appendFileSync('events', 'cdp ' + (message.params.expression?.includes('webgl2') ? 'webgl' : message.method) + '\\n');
     let value = {state:'ready',active:true};
+    if (message.params.expression?.includes('webgl2')) value = !fs.existsSync('no-webgl');
     if (message.params.expression?.includes('worldShutdown')) {
       await fetch(url + '/setup', {method:'POST', headers:{Origin:url}, body:JSON.stringify({action:'worldShutdown'})});
       value = {state:'sent',status:0};
@@ -195,6 +197,11 @@ server.on('upgrade', (req,socket) => {
 });
 server.listen(port, '127.0.0.1');
 `);
+  return { root, configPath };
+}
+
+for (const [packageType, foundryVersion] of [['system', '14.368'], ['module', '14.368'], ['system', '13.351'], ['module', '13.351']]) test(`Foundry ${foundryVersion} ${packageType} session builds, creates/reuses a world, watches, and cleans up`, { timeout: 30000 }, async t => {
+  const { root, configPath } = await sessionFixture(t, packageType, foundryVersion);
   for (let run = 0; run < 2; run++) {
     const child = spawn(process.execPath, [join(root, 'tools', 'start-dev.mjs'), configPath, ...(run === 0 ? ['--watch', '--join', '--headless'] : [])], {
       cwd: tmpdir(),
@@ -384,11 +391,14 @@ server.listen(port, '127.0.0.1');
   // evaluation, and one reload: marker, Page.reload, page and game checks. The
   // restarts add the shutdown, two Page.navigate, a join and a module evaluation,
   // and the interrupted one a shutdown and a Page.navigate.
-  assert.equal(events.split('cdp ').length - 1, packageType === 'module' ? 20 : 15);
+  // WebGL checks are repeated on failure, so they are not counted.
+  const calls = events.split('\n').filter(line => line.startsWith('cdp ') && line !== 'cdp webgl');
+  assert.equal(calls.length, packageType === 'module' ? 20 : 15);
   for (const match of events.matchAll(/(?:foundry|chromium):(\d+)/g)) {
     assert.throws(() => process.kill(Number(match[1]), 0), { code: 'ESRCH' });
   }
   const args = JSON.parse(await readFile(join(root, 'browser-args'), 'utf8'));
+  assert.equal(args[0], '--enable-gpu');
   assert.ok(args.includes(`--user-data-dir=${join(root, '.dev', 'chromium')}`));
   assert.ok(args.some(arg => /^--start-dev-session=[0-9a-f-]{36}$/.test(arg)));
   assert.equal(await realpath(join(root, 'data', 'Data', `${packageType}s`, 'example-package')), join(root, 'output with spaces'));
@@ -398,6 +408,29 @@ server.listen(port, '127.0.0.1');
   assert.equal(manifest.sentinel, 'preserved');
   assert.deepEqual(JSON.parse(await readFile(join(root, 'create-request'), 'utf8')),
     foundryVersion.startsWith('13.') ? { url: '/setup', launch: null } : { url: '/create', launch: false });
+});
+
+test('a session without WebGL fails headless before launching the world, and only warns with a window', { timeout: 30000 }, async t => {
+  const { root, configPath } = await sessionFixture(t, 'system', '14.368');
+  await writeFile(join(root, 'no-webgl'), '');
+  const script = join(root, 'tools', 'start-dev.mjs');
+  const env = { ...process.env, PATH: join(root, 'bin'), CHROMIUM_BIN: '', FOUNDRY_WORLD: '', FOUNDRY_DATA_PATH: 'data',
+    FOUNDRY_PORT: String(await unusedPort()), CHROMIUM_DEBUG_PORT: String(await unusedPort()) };
+  const headless = await runNode([script, configPath, '--join', '--headless'], { cwd: tmpdir(), timeout: 15000, env });
+  assert.equal(headless.code, 1, headless.stderr);
+  assert.match(headless.stderr, /Chromium has no WebGL.*browserArgs/);
+  assert.doesNotMatch(await readFile(join(root, 'events'), 'utf8'), /createWorld|launchWorld/);
+  const child = spawn(process.execPath, [script, configPath], { cwd: tmpdir(), env, stdio: ['ignore', 'pipe', 'pipe'] });
+  t.after(() => { if (child.exitCode === null) child.kill('SIGTERM'); });
+  let output = '';
+  child.stdout.on('data', data => { output += data; });
+  child.stderr.on('data', data => { output += data; });
+  const exited = new Promise(resolve => child.once('exit', resolve));
+  const deadline = Date.now() + 10000;
+  while (!output.includes('World ready:') && child.exitCode === null && Date.now() < deadline) await delay(50);
+  assert.match(output, /Warning: Chromium has no WebGL[^]*World ready:/);
+  child.kill('SIGTERM');
+  assert.equal(await exited, 0, output);
 });
 
 const moduleConfig = { packageId: 'example-module', worldId: 'example-world', worldSystem: 'example-system' };
@@ -735,6 +768,22 @@ test('cleanup refuses a live launcher and stops only its marked groups after int
   assert.doesNotThrow(() => process.kill(unmarked.pid, 0));
   assert.deepEqual(await stopStaleSession({ pid: 1, groups: [foreign.pid] }), []);
   assert.deepEqual(await stopStaleSession(undefined), []);
+});
+
+test('WebGL needs either context and survives a throwing canvas', () => {
+  const page = getContext => ({ document: { createElement: () => ({ getContext }) } });
+  assert.equal(webglAvailable(page(name => name === 'webgl' ? {} : null)), true);
+  assert.equal(webglAvailable(page(() => null)), false);
+  assert.equal(webglAvailable(page(() => { throw new Error('lost'); })), false);
+});
+
+test('CDP WebGL check retries navigation and a refusal within the grace period', async t => {
+  const waitFor = async check => { while (!await check()) await delay(5); };
+  const answers = [{ error: { message: 'Execution context was destroyed.' } }, { result: { value: false } }, { result: { value: true } }];
+  const recovering = await cdpFixture(t, undefined, true, async (_expression, evaluation) => answers[evaluation - 1]);
+  assert.equal(await browserWebGL(recovering.debugPort, recovering.base, waitFor), true);
+  const missing = await cdpFixture(t, undefined, false, async () => ({ result: { value: false } }));
+  assert.equal(await browserWebGL(missing.debugPort, missing.base, waitFor, 30), false);
 });
 
 test('status rejects extra arguments', async () => {

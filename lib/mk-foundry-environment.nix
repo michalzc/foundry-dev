@@ -23,6 +23,13 @@ let
   };
   nodejs = pkgs.${"nodejs_${toString nodejsMajor}"};
   package = pkgs.callPackage ../nix/foundryvtt { inherit nodejs; } foundry;
+  # The runtime files import each other, so they share one store directory.
+  tools = pkgs.lib.fileset.toSource {
+    root = ../tools;
+    fileset = pkgs.lib.fileset.fileFilter (
+      file: file.hasExt "mjs" && !(pkgs.lib.hasSuffix ".test.mjs" file.name)
+    ) ../tools;
+  };
   launcher = pkgs.writeShellApplication {
     name = "start-foundry";
     runtimeInputs = [
@@ -73,6 +80,7 @@ let
         "dev"
       ],
       browserProfile ? ".dev/chromium",
+      browserArgs ? [ ],
       debugPort ? 9222,
       autoJoin ? null,
       watchReady ? { },
@@ -86,6 +94,12 @@ let
         && builtins.all builtins.isString value
         && builtins.head value != "";
       nonempty = value: builtins.isString value && value != "";
+      browserSwitch =
+        value:
+        builtins.isString value
+        && builtins.match "--[a-z].*" value != null
+        &&
+          builtins.match "--(remote-debugging-.*|(user-data-dir|start-dev-session|headless)(=.*)?)" value == null;
       watchSettings =
         value:
         builtins.isAttrs value
@@ -120,6 +134,8 @@ let
     assert pkgs.lib.assertMsg (
       autoJoin == null || nonempty autoJoin
     ) "development.autoJoin must be null or a nonempty user name";
+    assert pkgs.lib.assertMsg (builtins.isList browserArgs && builtins.all browserSwitch browserArgs)
+      "development.browserArgs must be a list of --switches, without those start-dev sets: --remote-debugging-*, --user-data-dir, --start-dev-session and --headless";
     assert pkgs.lib.assertMsg (watchSettings watchReady)
       "development.watchReady may only set start, ok and error, as nonempty regular expressions, and wait, as 0–60000 milliseconds";
     assert pkgs.lib.assertMsg (port >= 1024) "start-dev requires a Foundry port of at least 1024";
@@ -134,6 +150,7 @@ let
         buildCommand
         watchCommand
         browserProfile
+        browserArgs
         debugPort
         autoJoin
         watchReady
@@ -154,7 +171,7 @@ let
       pkgs.git
     ];
     text = ''
-      exec ${nodejs}/bin/node ${../tools/start-dev.mjs} ${configFile} "$@"
+      exec ${nodejs}/bin/node ${tools}/start-dev.mjs ${configFile} "$@"
     '';
   };
   devShell = pkgs.mkShell {

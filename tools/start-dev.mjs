@@ -387,7 +387,7 @@ async function foundryTab(debugPort, base) {
   return tab;
 }
 
-export async function browserCall(debugPort, base, method, params = {}) {
+export async function browserCall(debugPort, base, method, params = {}, timeout = 10000) {
   const tab = await foundryTab(debugPort, base);
   const socket = new WebSocket(tab.webSocketDebuggerUrl);
   return new Promise((accept, reject) => {
@@ -400,7 +400,7 @@ export async function browserCall(debugPort, base, method, params = {}) {
       if (error) reject(error);
       else accept(result);
     };
-    const timer = setTimeout(() => finish(new Error('Browser command timed out.')), 10000);
+    const timer = setTimeout(() => finish(new Error('Browser command timed out.')), timeout);
     socket.addEventListener('open', () => socket.send(JSON.stringify({ id: 1, method, params })));
     socket.addEventListener('message', event => {
       let message;
@@ -635,6 +635,38 @@ async function evaluateUntilReady(debugPort, base, expression, waitFor, timeout)
     }
     return result.result?.value?.state === 'ready';
   }, timeout);
+}
+
+// Serialized into the browser; keep all dependencies in the arguments.
+export function webglAvailable(page) {
+  return ['webgl2', 'webgl'].some(name => {
+    try { return Boolean(page.document.createElement('canvas').getContext(name)); }
+    catch { return false; }
+  });
+}
+
+// Whether the Foundry tab can use WebGL. Retries a refusal for `grace` ms, because
+// the browser's GPU process may still be starting.
+export async function browserWebGL(debugPort, base, waitFor, grace = 3000) {
+  const expression = `(${webglAvailable.toString()})(window)`;
+  let available = false;
+  let deadline;
+  await waitFor(async () => {
+    let result;
+    try {
+      result = await browserCall(debugPort, base, 'Runtime.evaluate', { expression, returnByValue: true });
+    } catch (error) {
+      if (retryable(error)) return false;
+      throw error;
+    }
+    if (result.exceptionDetails) {
+      throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+    }
+    available = result.result?.value === true;
+    deadline ??= Date.now() + grace;
+    return available || Date.now() >= deadline;
+  }, 30000);
+  return available;
 }
 
 function joinExpression(user) {
@@ -1095,6 +1127,7 @@ export async function main(config, args = process.argv.slice(3)) {
       catch { return false; }
     });
     start(chromium, [
+      ...(config.browserArgs ?? []),
       `--remote-debugging-port=${debugPort}`, '--remote-debugging-address=127.0.0.1',
       `--user-data-dir=${profile}`, '--no-first-run',
       ...(headless ? HEADLESS_SWITCHES : []), `${SESSION_SWITCH}=${session}`, base,
@@ -1106,6 +1139,11 @@ export async function main(config, args = process.argv.slice(3)) {
       } catch { return false; }
     });
     followBrowser(debugPort, base, browserLog.signal);
+    if (!await browserWebGL(debugPort, base, waitFor)) {
+      const reason = 'Chromium has no WebGL (neither webgl2 nor webgl), which every Foundry page needs to load.';
+      if (headless) throw new Error(`${reason} Give it GPU access, e.g. development.browserArgs = [ "--enable-gpu" ], or run start-dev without headless mode. See "WebGL" in the foundry-dev README.`);
+      console.error(`Warning: ${reason} See "WebGL" in the foundry-dev README.`);
+    }
     await launchWorld(Boolean(existing), 600000);
     await openWorld();
     if (state.watch) await startWatcher();
