@@ -141,6 +141,7 @@ let
           pkgs.git
           pkgs.nodejs_24
           launcher
+          env.packsInUse
         ];
       }
       ''
@@ -156,6 +157,15 @@ let
         grep -q "Finding things in Foundry's sources" "$root/foundryvtt-api.md"
         if declare -F foundryDevLink; then exit 1; fi
         test -f "$FOUNDRY_APP_PATH/main.js"
+        mkdir -p "packs dir/weapons"
+        foundry-packs-in-use "packs dir"
+        exec 9> "packs dir/weapons/LOCK"
+        if [[ -d /proc/self/fd ]]; then
+          if foundry-packs-in-use "packs dir" 2> log; then exit 1; fi
+          grep 'Foundry has weapons open' log
+        fi
+        exec 9>&-
+        foundry-packs-in-use "packs dir"
         start-foundry > args.json
         node -e 'const a=require("./args.json"); if (JSON.stringify(a)!==JSON.stringify(["--port=32000","--dataPath="+process.argv[1]+"/foundryvtt-data","--noupnp"])) process.exit(1)' "$root"
         test -d "$root/foundryvtt-data"

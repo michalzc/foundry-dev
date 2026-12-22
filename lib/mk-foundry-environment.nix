@@ -30,6 +30,12 @@ let
       file: file.hasExt "mjs" && !(pkgs.lib.hasSuffix ".test.mjs" file.name)
     ) ../tools;
   };
+  packsInUse = pkgs.writeShellApplication {
+    name = "foundry-packs-in-use";
+    text = ''
+      exec ${nodejs}/bin/node ${tools}/packs-in-use.mjs "$@"
+    '';
+  };
   launcher = pkgs.writeShellApplication {
     name = "start-foundry";
     runtimeInputs = [
@@ -168,6 +174,7 @@ let
     runtimeInputs = [
       nodejs
       launcher
+      packsInUse
       pkgs.git
     ];
     text = ''
@@ -179,6 +186,7 @@ let
       nodejs
       package
       launcher
+      packsInUse
     ]
     ++ pkgs.lib.optional (development != null) devLauncher
     ++ extraPackages;
@@ -208,7 +216,12 @@ let
   };
 in
 {
-  inherit package launcher devShell;
+  inherit
+    package
+    launcher
+    packsInUse
+    devShell
+    ;
   app = {
     type = "app";
     program = "${launcher}/bin/start-foundry";
