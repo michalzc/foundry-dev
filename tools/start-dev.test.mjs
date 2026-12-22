@@ -200,7 +200,7 @@ server.listen(port, '127.0.0.1');
   return { root, configPath };
 }
 
-for (const [packageType, foundryVersion] of [['system', '14.368'], ['module', '14.368'], ['system', '13.351'], ['module', '13.351']]) test(`Foundry ${foundryVersion} ${packageType} session builds, creates/reuses a world, watches, and cleans up`, { timeout: 30000 }, async t => {
+for (const [packageType, foundryVersion] of [['system', '14.368'], ['module', '14.368'], ['system', '13.351'], ['module', '13.351']]) test(`Foundry ${foundryVersion}: a session of a ${packageType} builds, creates/reuses a world, watches, and cleans up`, { timeout: 30000 }, async t => {
   const { root, configPath } = await sessionFixture(t, packageType, foundryVersion);
   for (let run = 0; run < 2; run++) {
     const child = spawn(process.execPath, [join(root, 'tools', 'start-dev.mjs'), configPath, ...(run === 0 ? ['--watch', '--join', '--headless'] : [])], {

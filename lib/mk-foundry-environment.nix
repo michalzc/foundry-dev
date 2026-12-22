@@ -90,6 +90,7 @@ let
       debugPort ? 9222,
       autoJoin ? null,
       watchReady ? { },
+      test ? null,
     }:
     let
       slug = value: builtins.isString value && builtins.match "[a-z0-9]+(-[a-z0-9]+)*" value != null;
@@ -105,7 +106,8 @@ let
         builtins.isString value
         && builtins.match "--[a-z].*" value != null
         &&
-          builtins.match "--(remote-debugging-.*|(user-data-dir|start-dev-session|headless)(=.*)?)" value == null;
+          builtins.match "--(remote-debugging-.*|(user-data-dir|start-dev-session|headless)(=.*)?)" value
+          == null;
       watchSettings =
         value:
         builtins.isAttrs value
@@ -121,6 +123,41 @@ let
             ]
             && nonempty value.${name}
         ) (builtins.attrNames value);
+      # Checks and completes development.test.
+      testSettings =
+        {
+          suites,
+          default ? builtins.attrNames suites,
+          settings ? [ ],
+          timeout ? 180000,
+        }:
+        assert pkgs.lib.assertMsg (
+          builtins.isAttrs suites
+          && suites != { }
+          && builtins.all slug (builtins.attrNames suites)
+          && builtins.all nonempty (builtins.attrValues suites)
+        ) "development.test.suites must map lowercase slugs to file paths given as strings";
+        assert pkgs.lib.assertMsg (
+          builtins.isList default
+          && default != [ ]
+          && builtins.all (name: builtins.isString name && suites ? ${name}) default
+        ) "development.test.default must be a nonempty list of configured suites";
+        assert pkgs.lib.assertMsg (
+          builtins.isList settings
+          && builtins.all (name: builtins.isString name && builtins.match "[^.]+\\..+" name != null) settings
+        ) "development.test.settings must be a list of \"namespace.key\" strings";
+        assert pkgs.lib.assertMsg (
+          builtins.isInt timeout && timeout >= 1 && timeout <= 3600000
+        ) "development.test.timeout must be 1–3600000 milliseconds";
+        {
+          inherit
+            suites
+            default
+            settings
+            timeout
+            ;
+          esbuild = "${pkgs.esbuild}/bin/esbuild";
+        };
     in
     assert pkgs.lib.assertMsg (builtins.elem packageType [
       "system"
@@ -162,6 +199,7 @@ let
         watchReady
         port
         ;
+      test = if test == null then null else testSettings test;
       foundryVersion = foundry.version;
       foundryLauncher = "${launcher}/bin/start-foundry";
       git = "${pkgs.git}/bin/git";

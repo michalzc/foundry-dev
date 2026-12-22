@@ -71,6 +71,8 @@ let
         grep 'Build failed' log
         if CHROMIUM_BIN=true start-dev --unknown > log 2>&1; then exit 1; fi
         grep 'Unknown argument' log
+        if start-dev test > log 2>&1; then exit 1; fi
+        grep 'No suites are configured' log
         if start-dev status > log 2>&1; then exit 1; fi
         grep 'start-dev is not running' log
         cd "$TMPDIR"
@@ -188,8 +190,39 @@ let
         FOUNDRY_DATA_PATH="$TMPDIR/standalone" start-foundry > /dev/null
         touch "$out"
       '';
+  runtimeCheck =
+    name: filter: files:
+    pkgs.runCommand "start-dev-runtime-${name}-tests"
+      {
+        nativeBuildInputs = [
+          pkgs.nodejs_24
+          pkgs.esbuild
+        ];
+        # Bundling tests are skipped without esbuild; here they must run.
+        REQUIRE_ESBUILD = "1";
+      }
+      ''
+        node --test --test-reporter=tap ${filter} ${../tools}/${files} | tee log
+        # A filter that matches no test would pass.
+        grep -q '^# pass [1-9]' log
+        touch "$out"
+      '';
+  sessionChecks = pkgs.lib.mapAttrs' (
+    name: pattern:
+    pkgs.lib.nameValuePair "development-runtime-${name}" (
+      runtimeCheck name ''--test-name-pattern="${pattern}"'' "start-dev.test.mjs"
+    )
+  ) sessions;
+  sessions = {
+    system-14 = "Foundry 14.368: a session of a system";
+    module-14 = "Foundry 14.368: a session of a module";
+    system-13 = "Foundry 13.351: a session of a system";
+    module-13 = "Foundry 13.351: a session of a module";
+    webgl = "a session without WebGL";
+  };
 in
-{
+sessionChecks
+// {
   development-system = developmentCheck "system" "14.999";
   development-module = developmentCheck "module" "14.999";
   development-system-13 = developmentCheck "system" "13.999";
@@ -215,16 +248,55 @@ in
     assert !(accepts (validConfig // { browserArgs = [ "--headless=new" ]; }));
     assert !(accepts (validConfig // { browserArgs = [ "--user-data-dir=/tmp" ]; }));
     assert !(accepts (validConfig // { browserArgs = [ "--remote-debugging-port=1" ]; }));
-    pkgs.runCommand "start-dev-config-validation" { } "touch $out";
-  development-runtime =
-    pkgs.runCommand "start-dev-runtime-tests"
-      {
-        nativeBuildInputs = [ pkgs.nodejs_24 ];
+    assert accepts (validConfig // { test.suites.smoke = "tests/smoke.mjs"; });
+    assert accepts (
+      validConfig
+      // {
+        test = {
+          suites.smoke = "tests/smoke.mjs";
+          default = [ "smoke" ];
+          settings = [ "core.diceConfiguration" ];
+          timeout = 1000;
+        };
       }
-      ''
-        node --test ${../tools}/*.test.mjs
-        touch "$out"
-      '';
+    );
+    assert !(accepts (validConfig // { test.suites = { }; }));
+    assert !(accepts (validConfig // { test.suites."Not a slug" = "a.mjs"; }));
+    assert !(accepts (validConfig // { test.suites.smoke = ""; }));
+    assert
+      !(accepts (
+        validConfig
+        // {
+          test = {
+            suites.smoke = "a.mjs";
+            default = [ "other" ];
+          };
+        }
+      ));
+    assert
+      !(accepts (
+        validConfig
+        // {
+          test = {
+            suites.smoke = "a.mjs";
+            settings = [ "theme" ];
+          };
+        }
+      ));
+    assert
+      !(accepts (
+        validConfig
+        // {
+          test = {
+            suites.smoke = "a.mjs";
+            timeout = 0;
+          };
+        }
+      ));
+    pkgs.runCommand "start-dev-config-validation" { } "touch $out";
+  # The session tests take about 20 seconds each, so each has its own derivation
+  # and they build in parallel.
+  development-runtime = runtimeCheck "other" ''--test-skip-pattern="a session "'' "*.test.mjs";
   foundry-13 = check "13.999" ".";
   foundry-14 = check "14.999" "resources/app";
 }

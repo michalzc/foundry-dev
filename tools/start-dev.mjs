@@ -140,7 +140,7 @@ export function controlRequest(path, command) {
   });
 }
 
-function live(state) {
+export function live(state) {
   return Number.isInteger(state?.pid) && state.pid > 0 && processRunning(state.pid);
 }
 
@@ -387,8 +387,8 @@ async function foundryTab(debugPort, base) {
   return tab;
 }
 
-export async function browserCall(debugPort, base, method, params = {}, timeout = 10000) {
-  const tab = await foundryTab(debugPort, base);
+// Sends one command to a tab. `onSent` runs once the browser may have received it.
+export async function tabCall(tab, method, params = {}, { timeout = 10000, signal, onSent } = {}) {
   const socket = new WebSocket(tab.webSocketDebuggerUrl);
   return new Promise((accept, reject) => {
     let settled = false;
@@ -396,12 +396,19 @@ export async function browserCall(debugPort, base, method, params = {}, timeout 
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
       socket.close();
       if (error) reject(error);
       else accept(result);
     };
+    const abort = () => finish(signal.reason);
+    signal?.addEventListener('abort', abort, { once: true });
     const timer = setTimeout(() => finish(new Error('Browser command timed out.')), timeout);
-    socket.addEventListener('open', () => socket.send(JSON.stringify({ id: 1, method, params })));
+    socket.addEventListener('open', () => {
+      if (settled) return;
+      onSent?.();
+      socket.send(JSON.stringify({ id: 1, method, params }));
+    });
     socket.addEventListener('message', event => {
       let message;
       try { message = JSON.parse(event.data); }
@@ -413,6 +420,10 @@ export async function browserCall(debugPort, base, method, params = {}, timeout 
     socket.addEventListener('error', () => finish(new Error('Browser command failed.')), { once: true });
     socket.addEventListener('close', () => finish(new Error('Browser connection closed.')), { once: true });
   });
+}
+
+export async function browserCall(debugPort, base, method, params = {}) {
+  return tabCall(await foundryTab(debugPort, base), method, params);
 }
 
 // A console argument as text. Errors are described by their stack.
@@ -793,7 +804,7 @@ const HEADLESS_SWITCHES = ['--headless=new', '--window-size=1400,900'];
 
 export async function main(config, args = process.argv.slice(3)) {
   if (args.includes('--help')) {
-    console.log('Usage: start-dev [--watch] [--join[=<user>]] [--headless]\n       start-dev status\n       start-dev cleanup\n       start-dev reload\n       start-dev restart-world\nEnvironment: CHROMIUM_BIN, CHROMIUM_DEBUG_PORT, CHROMIUM_HEADLESS, FOUNDRY_WORLD, FOUNDRY_PORT, FOUNDRY_DATA_PATH\nOptional setup credentials: FOUNDRY_ADMIN_USERNAME, FOUNDRY_ADMIN_PASSWORD');
+    console.log('Usage: start-dev [--watch] [--join[=<user>]] [--headless]\n       start-dev status\n       start-dev cleanup\n       start-dev reload\n       start-dev restart-world\n       start-dev test [--suite=<name>]... [--timeout=<ms>] [--verbose | --json]\nEnvironment: CHROMIUM_BIN, CHROMIUM_DEBUG_PORT, CHROMIUM_HEADLESS, FOUNDRY_WORLD, FOUNDRY_PORT, FOUNDRY_DATA_PATH\nOptional setup credentials: FOUNDRY_ADMIN_USERNAME, FOUNDRY_ADMIN_PASSWORD');
     return;
   }
   if (args[0] === 'status') {
@@ -813,6 +824,11 @@ export async function main(config, args = process.argv.slice(3)) {
   if (args[0] === 'restart-world') {
     if (args.length > 1) throw new Error('Unknown argument. Use --help.');
     return restartSession(stateFile(await repositoryRoot(config.git), config.browserProfile));
+  }
+  if (args[0] === 'test') {
+    const { testSession } = await import('./foundry-test.mjs');
+    const root = await repositoryRoot(config.git);
+    return testSession(config, root, stateFile(root, config.browserProfile), args.slice(1));
   }
   if (args.some(arg => !['--watch', '--join', '--headless'].includes(arg) && !arg.startsWith('--join='))) {
     throw new Error('Unknown argument. Use --help.');
@@ -1169,6 +1185,11 @@ export async function main(config, args = process.argv.slice(3)) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   readFile(process.argv[2], 'utf8').then(JSON.parse).then(config => main(config))
-    .then(code => { if (code) process.exitCode = code; })
+    .then(code => {
+      if (code) process.exitCode = code;
+      // An abandoned suite's connection stays open until a busy tab answers, so
+      // exit once the report is written.
+      if (process.argv[3] === 'test') process.stdout.write('', () => process.stderr.write('', () => process.exit()));
+    })
     .catch(error => { console.error(error.message); process.exitCode = 1; });
 }
