@@ -1,14 +1,14 @@
 // Serialized into the Foundry tab: keep every dependency inside the function or
 // in its arguments. `page` is the window, `load` returns the suite's function.
 export async function runSuite(options, page, load) {
-  const { world, system, generation, module, settings } = options;
+  const { world, system, generation, module, settings, role = 'gm', collections = null, allowedErrors = [] } = options;
   const { game, foundry, document, console } = page;
   const wrong = [
     [game?.ready === true, 'the game is not ready'],
     [game?.world?.id === world, `the world is ${game?.world?.id}, not ${world}`],
     [game?.system?.id === system, `the system is ${game?.system?.id}, not ${system}`],
     [game?.release?.generation === generation, `Foundry's generation is ${game?.release?.generation}, not ${generation}`],
-    [game?.user?.isGM === true, 'the user is not a GM'],
+    [game?.user && game.user.isGM === (role === 'gm'), `the user is ${role === 'gm' ? 'not a GM' : 'a GM, not a player'}`],
     [!module || game?.modules?.get(module)?.active === true, `the module ${module} is not active`],
   ].find(([ok]) => !ok);
   if (wrong) return { refused: `Wrong session: ${wrong[1]}.` };
@@ -22,18 +22,23 @@ export async function runSuite(options, page, load) {
     function snapshot() {
       const values = {};
       const documents = {};
-      // Restoring a setting that was never saved leaves its document behind, and the
-      // canvas saves fog by itself. Settings are compared by value instead.
+      // By default without settings and fog: restoring a setting that was never saved
+      // leaves its document behind, and the canvas saves fog by itself.
       for (const collection of game.collections) {
-        if (['Setting', 'FogExploration'].includes(collection.documentName)) continue;
         documents[collection.documentName] = new Set(collection.keys());
       }
       documents.Token = new Set([...game.scenes].flatMap(scene => Array.from(scene.tokens.keys(), id => `${scene.id}/${id}`)));
+      const names = collections ?? Object.keys(documents).filter(name => !['Setting', 'FogExploration'].includes(name));
+      const compared = {};
+      for (const name of names) {
+        if (!Object.hasOwn(documents, name)) throw new Error(`unknown collection ${name}. Known: ${Object.keys(documents).join(', ')}`);
+        compared[name] = documents[name];
+      }
       for (const name of settings) {
         const dot = name.indexOf('.');
         values[name] = JSON.stringify(game.settings.get(name.slice(0, dot), name.slice(dot + 1)));
       }
-      return { documents, values };
+      return { documents: compared, values };
     }
 
     const errors = [];
@@ -47,7 +52,11 @@ export async function runSuite(options, page, load) {
     const opened = new Set(windows.keys());
 
     const originalError = console.error;
-    const record = error => errors.push(text(error));
+    const allowed = allowedErrors.map(pattern => new RegExp(pattern));
+    const record = error => {
+      const message = text(error);
+      if (!allowed.some(pattern => pattern.test(message))) errors.push(message);
+    };
     console.error = (...args) => {
       record(args.map(value => value instanceof Error || value?.stack ? text(value) : String(value)).join(' '));
       originalError.apply(console, args);
@@ -79,7 +88,7 @@ export async function runSuite(options, page, load) {
     let confirmed = true;
     try {
       try { await load()(context); }
-      catch (error) { record(error); }
+      catch (error) { errors.push(text(error)); }
       for (const task of tasks.reverse()) {
         try { await task(); }
         catch (error) { cleanup.push(`teardown failed: ${text(error)}`); }

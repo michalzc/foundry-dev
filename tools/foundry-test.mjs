@@ -2,10 +2,9 @@ import { execFile } from 'node:child_process';
 import { resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { runSuite } from './foundry-test-page.mjs';
-import { generation, live, readState, tabCall } from './start-dev.mjs';
+import { browserTabs, evaluatedValue, generation, live, notRunning, readState, tabCall, TEST_USAGE } from './start-dev.mjs';
 
 const runFile = promisify(execFile);
-const USAGE = 'Usage: start-dev test [--suite=<name>]... [--timeout=<ms>] [--verbose | --json]';
 
 export function testArguments(args, settings) {
   let values;
@@ -14,7 +13,7 @@ export function testArguments(args, settings) {
       suite: { type: 'string', multiple: true }, timeout: { type: 'string' },
       verbose: { type: 'boolean' }, json: { type: 'boolean' },
     } }));
-  } catch (error) { throw new Error(`${error.message}\n${USAGE}`, { cause: error }); }
+  } catch (error) { throw new Error(`${error.message}\nUsage: ${TEST_USAGE}`, { cause: error }); }
   const names = [...new Set(values.suite ?? settings.default)];
   for (const name of names) {
     if (!Object.hasOwn(settings.suites, name)) {
@@ -42,17 +41,23 @@ export async function bundleSuite(esbuild, root, path) {
   }
 }
 
+function checkPatterns(patterns) {
+  for (const pattern of patterns) {
+    try { new RegExp(pattern); }
+    catch (error) { throw new Error(`Invalid development.test.allowedErrors: ${error.message}`, { cause: error }); }
+  }
+  return patterns;
+}
+
 export async function gameTab({ debugPort, base }) {
   let tabs;
-  try {
-    const response = await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(5000) });
-    tabs = await response.json();
-  } catch (error) { throw new Error(`Cannot reach Chromium on port ${debugPort}: ${error.message}`, { cause: error }); }
+  try { tabs = await browserTabs(debugPort); }
+  catch (error) { throw new Error(`Cannot reach Chromium on port ${debugPort}: ${error.message}`, { cause: error }); }
   const games = tabs.filter(tab => {
     const url = URL.parse(tab.url);
     return tab.type === 'page' && url?.origin === base && /^\/game\/?$/.test(url.pathname);
   });
-  if (games.length !== 1) throw new Error(`Expected one Foundry tab on ${base}/game, found ${games.length}. Join the world as GM in a single tab.`);
+  if (games.length !== 1) throw new Error(`Expected one Foundry tab on ${base}/game, found ${games.length}. Join the world in a single tab.`);
   return games[0];
 }
 
@@ -66,11 +71,10 @@ async function evaluateSuite(state, source, options, signal) {
   const expression = `(${runSuite.toString()})(${JSON.stringify(page)}, window, () => {\n${source}\n})`;
   let sent = false;
   try {
-    const { exceptionDetails, result } = await tabCall(tab, 'Runtime.evaluate',
-      { expression, awaitPromise: true, returnByValue: true }, { timeout, signal, onSent: () => { sent = true; } });
-    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description || exceptionDetails.text);
-    if (!result?.value) throw new Error('The suite returned no result.');
-    return result.value;
+    const value = evaluatedValue(await tabCall(tab, 'Runtime.evaluate',
+      { expression, awaitPromise: true, returnByValue: true }, { timeout, signal, onSent: () => { sent = true; } }));
+    if (!value) throw new Error('The suite returned no result.');
+    return value;
   } catch (error) {
     throw Object.assign(new Error(error.message, { cause: error }), { sent });
   }
@@ -105,10 +109,12 @@ export async function testSession(config, root, file, args) {
     if (!config.test) throw new Error('No suites are configured. Set development.test in flake.nix.');
     const { names, timeout, verbose } = testArguments(args, config.test);
     report.suites = names.map(suite => ({ suite, status: 'not-run' }));
+    const { role, collections, settings } = config.test;
+    const allowedErrors = checkPatterns(config.test.allowedErrors ?? []);
     const state = await readState(file);
     if (!live(state)) {
       code = 2;
-      throw new Error(state ? `Stale state file: process ${state.pid} is not running.` : `start-dev is not running: ${file} does not exist.`);
+      throw new Error(notRunning(state, file));
     }
     if (state.ready !== true) throw new Error('start-dev is not ready. See start-dev status.');
     const sources = new Map(await Promise.all(names.map(async name =>
@@ -119,7 +125,7 @@ export async function testSession(config, root, file, args) {
       try {
         result = await evaluateSuite(state, sources.get(entry.suite), {
           world: state.world, system: config.worldSystem, generation: generation(config.foundryVersion),
-          module: config.packageType === 'module' ? config.packageId : null, settings: config.test.settings, timeout,
+          module: config.packageType === 'module' ? config.packageId : null, role, collections, settings, allowedErrors, timeout,
         }, controller.signal);
       } catch (error) {
         if (!error.sent) throw error;

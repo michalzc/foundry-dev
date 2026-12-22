@@ -144,16 +144,21 @@ export function live(state) {
   return Number.isInteger(state?.pid) && state.pid > 0 && processRunning(state.pid);
 }
 
+// Why the state file does not describe a running session.
+export function notRunning(state, file) {
+  return state ? `Stale state file: process ${state.pid} is not running.` : `start-dev is not running: ${file} does not exist.`;
+}
+
 // Exit codes: 0 ready, 1 still starting, 2 not running or stale.
 export async function reportStatus(file) {
   const state = await readState(file);
   if (!state) {
-    console.error(`start-dev is not running: ${file} does not exist.`);
+    console.error(notRunning(state, file));
     return 2;
   }
   console.log(JSON.stringify(state, null, 2));
   if (!live(state)) {
-    console.error(`Stale state file: process ${state.pid} is not running.`);
+    console.error(notRunning(state, file));
     return 2;
   }
   return state.ready === true ? 0 : 1;
@@ -379,9 +384,13 @@ export function createWorldRequest(major, world, title, system) {
   return major >= 14 ? ['/create', { ...body, launch: false }] : ['/setup', body];
 }
 
-async function foundryTab(debugPort, base) {
+export async function browserTabs(debugPort) {
   const response = await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(5000) });
-  const tabs = await response.json();
+  return response.json();
+}
+
+async function foundryTab(debugPort, base) {
+  const tabs = await browserTabs(debugPort);
   const tab = tabs.find(tab => tab.type === 'page' && (tab.url === base || tab.url.startsWith(`${base}/`)));
   if (!tab?.webSocketDebuggerUrl) throw new Error(`Foundry tab not found. Open ${base}/join in Chromium.`);
   return tab;
@@ -618,33 +627,34 @@ export async function shutDownBrowserWorld(debugPort, base) {
     if (/Execution context was destroyed|Inspected target navigated/.test(error.message)) return true;
     throw error;
   }
-  if (result.exceptionDetails) {
-    throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
-  }
-  const value = result.result?.value;
+  const value = evaluatedValue(result);
   if (value?.status >= 400) throw new Error(`Foundry refused to return the world to Setup (HTTP ${value.status}).`);
   return value?.state === 'sent';
 }
 
-function retryable(error) {
-  return /Execution context was destroyed|Cannot find context|Foundry tab not found/.test(error.message);
+// The value of a Runtime.evaluate answer; throws what the page threw.
+export function evaluatedValue({ exceptionDetails, result }) {
+  if (exceptionDetails) throw new Error(exceptionDetails.exception?.description || exceptionDetails.text);
+  return result?.value;
+}
+
+// Evaluates the expression in the Foundry tab. Returns undefined while the tab navigates.
+async function tryEvaluate(debugPort, base, expression) {
+  let answer;
+  try {
+    answer = await browserCall(debugPort, base, 'Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+  } catch (error) {
+    if (/Execution context was destroyed|Cannot find context|Foundry tab not found/.test(error.message)) return undefined;
+    throw error;
+  }
+  return evaluatedValue(answer);
 }
 
 // Evaluates the expression in the Foundry tab until it returns { state: 'ready' },
 // treating a navigation in progress as not ready yet.
 async function evaluateUntilReady(debugPort, base, expression, waitFor, timeout) {
   await waitFor(async () => {
-    let result;
-    try {
-      result = await browserCall(debugPort, base, 'Runtime.evaluate', { expression, returnByValue: true });
-    } catch (error) {
-      if (retryable(error)) return false;
-      throw error;
-    }
-    if (result.exceptionDetails) {
-      throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
-    }
-    return result.result?.value?.state === 'ready';
+    return (await tryEvaluate(debugPort, base, expression))?.state === 'ready';
   }, timeout);
 }
 
@@ -663,17 +673,9 @@ export async function browserWebGL(debugPort, base, waitFor, grace = 3000) {
   let available = false;
   let deadline;
   await waitFor(async () => {
-    let result;
-    try {
-      result = await browserCall(debugPort, base, 'Runtime.evaluate', { expression, returnByValue: true });
-    } catch (error) {
-      if (retryable(error)) return false;
-      throw error;
-    }
-    if (result.exceptionDetails) {
-      throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
-    }
-    available = result.result?.value === true;
+    const value = await tryEvaluate(debugPort, base, expression);
+    if (value === undefined) return false;
+    available = value === true;
     deadline ??= Date.now() + grace;
     return available || Date.now() >= deadline;
   }, 30000);
@@ -730,7 +732,7 @@ export async function reloadSession(file, options = {}) {
   const since = Date.now();
   const state = await readState(file);
   if (!live(state)) {
-    console.error(state ? `Stale state file: process ${state.pid} is not running.` : `start-dev is not running: ${file} does not exist.`);
+    console.error(notRunning(state, file));
     return 2;
   }
   if (state.ready !== true) {
@@ -756,7 +758,7 @@ export async function reloadSession(file, options = {}) {
 export async function restartSession(file) {
   const state = await readState(file);
   if (!live(state)) {
-    console.error(state ? `Stale state file: process ${state.pid} is not running.` : `start-dev is not running: ${file} does not exist.`);
+    console.error(notRunning(state, file));
     return 2;
   }
   if (!state.control) {
@@ -773,17 +775,7 @@ export async function enableBrowserModule(debugPort, base, config, waitFor, join
   let reloaded = false;
   await waitFor(async () => {
     const expression = `(${activateModule.toString()})(${JSON.stringify(config)}, typeof game === 'undefined' ? undefined : game, typeof foundry === 'undefined' ? undefined : foundry.utils)`;
-    let result;
-    try {
-      result = await browserCall(debugPort, base, 'Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
-    } catch (error) {
-      if (retryable(error)) return false;
-      throw error;
-    }
-    if (result.exceptionDetails) {
-      throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
-    }
-    const status = result.result?.value;
+    const status = await tryEvaluate(debugPort, base, expression);
     if (status?.state === 'reload') {
       if (reloaded) throw new Error('Module activation did not persist after reload.');
       await browserCall(debugPort, base, 'Page.reload');
@@ -800,11 +792,12 @@ export async function enableBrowserModule(debugPort, base, config, waitFor, join
   }, 600000);
 }
 
+export const TEST_USAGE = 'start-dev test [--suite=<name>]... [--timeout=<ms>] [--verbose | --json]';
 const HEADLESS_SWITCHES = ['--headless=new', '--window-size=1400,900'];
 
 export async function main(config, args = process.argv.slice(3)) {
   if (args.includes('--help')) {
-    console.log('Usage: start-dev [--watch] [--join[=<user>]] [--headless]\n       start-dev status\n       start-dev cleanup\n       start-dev reload\n       start-dev restart-world\n       start-dev test [--suite=<name>]... [--timeout=<ms>] [--verbose | --json]\nEnvironment: CHROMIUM_BIN, CHROMIUM_DEBUG_PORT, CHROMIUM_HEADLESS, FOUNDRY_WORLD, FOUNDRY_PORT, FOUNDRY_DATA_PATH\nOptional setup credentials: FOUNDRY_ADMIN_USERNAME, FOUNDRY_ADMIN_PASSWORD');
+    console.log(`Usage: start-dev [--watch] [--join[=<user>]] [--headless]\n       start-dev status\n       start-dev cleanup\n       start-dev reload\n       start-dev restart-world\n       ${TEST_USAGE}\nEnvironment: CHROMIUM_BIN, CHROMIUM_DEBUG_PORT, CHROMIUM_HEADLESS, FOUNDRY_WORLD, FOUNDRY_PORT, FOUNDRY_DATA_PATH\nOptional setup credentials: FOUNDRY_ADMIN_USERNAME, FOUNDRY_ADMIN_PASSWORD`);
     return;
   }
   if (args[0] === 'status') {

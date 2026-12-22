@@ -130,6 +130,33 @@ test('saving a setting or fog for the first time is not a leak, but a changed va
   assert.deepEqual((await runSuite(options, page, () => suite(false))).cleanup, ['changed setting: core.dice']);
 });
 
+test('a suite may require a player instead of a GM', async () => {
+  const player = { ...options, role: 'player' };
+  assert.match((await runSuite(player, fakePage().page, () => assert.fail('loaded'))).refused, /a GM, not a player/);
+  assert.equal((await runSuite(player, fakePage({ user: { isGM: false } }).page, () => () => {})).refused, undefined);
+  assert.match((await runSuite(player, fakePage({ user: null }).page, () => assert.fail('loaded'))).refused, /Wrong session/);
+});
+
+test('only the configured collections are compared, and unknown ones are refused', async () => {
+  const suite = ({ page, actors }) => () => { actors.set('leak', {}); page.game.scenes[0].tokens.set('second', {}); };
+  for (const [collections, cleanup] of [[['Token'], ['added Token: scene/second']], [['Actor'], ['added Actor: leak']], [[], []]]) {
+    const fake = fakePage();
+    assert.deepEqual((await runSuite({ ...options, collections }, fake.page, () => suite(fake))).cleanup, cleanup);
+  }
+  assert.match((await runSuite({ ...options, collections: ['Actors'] }, fakePage().page, () => assert.fail('loaded'))).refused, /unknown collection Actors\. Known: Actor,/);
+});
+
+test('allowed errors are ignored, but not when the suite itself throws them', async () => {
+  const { page, listeners } = fakePage();
+  const { errors } = await runSuite({ ...options, allowedErrors: ['^known', 'offline$'] }, page, () => () => {
+    page.console.error('known problem');
+    page.console.error('another problem');
+    listeners.get('error')({ message: 'service offline' });
+    throw 'known problem';
+  });
+  assert.deepEqual(errors, ['another problem', 'known problem']);
+});
+
 test('console errors, uncaught errors and rejections fail the suite', async () => {
   const { page, listeners } = fakePage();
   const { errors } = await runSuite(options, page, () => async ({ until }) => {
@@ -282,6 +309,9 @@ test('problems before a suite is sent say that nothing ran', bundling, async t =
   assert.equal(received.length, 0);
   await save({ world: 'other' });
   await refused(1, /Wrong session: the world is example-dev, not other/, '--suite=passing');
+  await save({});
+  config.test.allowedErrors = ['('];
+  await refused(1, /Invalid development\.test\.allowedErrors/, '--suite=passing');
   config.test = null;
   await refused(1, /No suites are configured/);
 });

@@ -424,6 +424,9 @@ development.test = {
 | `suites` | required | Suite names (lowercase slugs) and their files, relative to the Git root |
 | `default` | All suites, by name | Suites to run, in order, without `--suite` |
 | `settings` | `[ ]` | `namespace.key` settings that must have the same value afterwards |
+| `role` | `"gm"` | Who must be joined: `"gm"`, or `"player"` for anyone else (e.g. `start-dev --join=Player`) |
+| `collections` | `null` | Document names whose ids are compared, e.g. `[ "Actor" "Token" ]`; `null` compares all but `Setting` and `FogExploration` |
+| `allowedErrors` | `[ ]` | Regular expressions for console and uncaught errors that don't fail a suite; `[ "." ]` allows all |
 | `timeout` | `180000` | Limit per suite, 1–3600000 milliseconds |
 
 ```sh
@@ -437,11 +440,10 @@ esbuild, which comes with this flake, bundles each suite with its imports in mem
 
 Before loading a suite, the runner requires a ready session, exactly one tab on `/game`,
 the session's world, the configured system (and active module), the pinned Foundry
-generation, and a GM. After it, even if it failed, the runner compares the world with
-its state before: the ids of world documents and scene tokens, open windows (after
+generation, and the `role`. After it, even if it failed, the runner compares the world with
+its state before: the ids of the documents in `collections`, open windows (after
 waiting up to three seconds for them to close), and the values of `settings`. It only
-reports what is left over, missing or changed. Saved settings not listed in `settings`,
-and saved fog, are not compared.
+reports what is left over, missing or changed. Changes to other settings go unnoticed.
 
 Suites run in the world the session uses, including one chosen with `FOUNDRY_WORLD`.
 

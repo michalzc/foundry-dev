@@ -98,9 +98,10 @@ export default async ({ check, defer, until, skip, note }) => {
 | `note(key, value)` | Adds a JSON value to the report. |
 
 - Register each `defer` right after creating what it removes.
-- A `console.error`, an uncaught error or an unhandled rejection fails the suite.
-- Afterwards the runner compares the ids of world documents, scene tokens and open
-  windows, and the values of the configured settings, with those before. It reports differences and
+- A `console.error`, an uncaught error or an unhandled rejection fails the suite,
+  unless it matches `development.test.allowedErrors`.
+- Afterwards the runner compares the ids of world documents, scene tokens (or only
+  the configured `collections`) and open windows, and the values of the configured settings, with those before. It reports differences and
   never repairs them. Edits to existing documents are not detected.
 - Suites run in the joined tab. Keep it idle, and other users offline: what they
   create meanwhile is reported as left over.

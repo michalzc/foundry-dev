@@ -262,10 +262,43 @@ sessionChecks
           suites.smoke = "tests/smoke.mjs";
           default = [ "smoke" ];
           settings = [ "core.diceConfiguration" ];
+          role = "player";
+          collections = [ "Actor" ];
+          allowedErrors = [ "WebGL" ];
           timeout = 1000;
         };
       }
     );
+    assert
+      !(accepts (
+        validConfig
+        // {
+          test = {
+            suites.smoke = "a.mjs";
+            role = "admin";
+          };
+        }
+      ));
+    assert
+      !(accepts (
+        validConfig
+        // {
+          test = {
+            suites.smoke = "a.mjs";
+            collections = "Actor";
+          };
+        }
+      ));
+    assert
+      !(accepts (
+        validConfig
+        // {
+          test = {
+            suites.smoke = "a.mjs";
+            allowedErrors = [ "" ];
+          };
+        }
+      ));
     assert !(accepts (validConfig // { test.suites = { }; }));
     assert !(accepts (validConfig // { test.suites."Not a slug" = "a.mjs"; }));
     assert !(accepts (validConfig // { test.suites.smoke = ""; }));

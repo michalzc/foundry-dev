@@ -129,6 +129,9 @@ let
           suites,
           default ? builtins.attrNames suites,
           settings ? [ ],
+          role ? "gm",
+          collections ? null,
+          allowedErrors ? [ ],
           timeout ? 180000,
         }:
         assert pkgs.lib.assertMsg (
@@ -146,6 +149,16 @@ let
           builtins.isList settings
           && builtins.all (name: builtins.isString name && builtins.match "[^.]+\\..+" name != null) settings
         ) "development.test.settings must be a list of \"namespace.key\" strings";
+        assert pkgs.lib.assertMsg (builtins.elem role [
+          "gm"
+          "player"
+        ]) "development.test.role must be gm or player";
+        assert pkgs.lib.assertMsg (
+          collections == null || builtins.isList collections && builtins.all nonempty collections
+        ) "development.test.collections must be null or a list of document names";
+        assert pkgs.lib.assertMsg (
+          builtins.isList allowedErrors && builtins.all nonempty allowedErrors
+        ) "development.test.allowedErrors must be a list of nonempty regular expressions";
         assert pkgs.lib.assertMsg (
           builtins.isInt timeout && timeout >= 1 && timeout <= 3600000
         ) "development.test.timeout must be 1–3600000 milliseconds";
@@ -154,6 +167,9 @@ let
             suites
             default
             settings
+            role
+            collections
+            allowedErrors
             timeout
             ;
           esbuild = "${pkgs.esbuild}/bin/esbuild";
