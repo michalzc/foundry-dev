@@ -6,17 +6,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A reusable Nix flake that other Foundry VTT system/module projects consume via
 `foundry-dev.lib.mkFoundryEnvironment { ... }`. It has no default Foundry
-package or dev shell of its own: each consuming project pins its licensed
-Foundry archive (version + SRI hash). `README.md` is the user-facing reference
-for the factory API, `development` options and environment overrides. Keep it
-in sync with any change to arguments, defaults, env vars or behaviour.
+package: each consuming project pins its licensed Foundry archive (version + SRI
+hash). Its own `devShells` only serve work on this repository. `README.md` is
+the user-facing reference for the factory API, `development` options and
+environment overrides. Keep it in sync with any change to arguments, defaults,
+env vars or behaviour.
 
 ## Commands
 
 ```sh
 nix flake check                                        # all checks (Nix integration + Node tests)
 nix build .#checks.x86_64-linux.foundry-14             # one check (see names at the end of tests/default.nix)
-node --test tools/start-dev.test.mjs                   # start-dev runtime tests only
+node --test tools/*.test.mjs                           # runtime tests only (bundling tests need esbuild on PATH)
 node --test --test-name-pattern='<regex>' tools/start-dev.test.mjs   # single test
 nix fmt -- flake.nix lib/*.nix nix/foundryvtt/*.nix tests/*.nix templates/project/flake.nix
 ```
@@ -25,8 +26,8 @@ Checks never need a licensed Foundry archive or a running server.
 
 ## Architecture
 
-- `flake.nix`: exports `lib.mkFoundryEnvironment`, `formatter`, `checks`
-  (from `tests/`), and `templates.default` (`templates/project/`).
+- `flake.nix`: exports `lib.mkFoundryEnvironment`, `formatter`, `devShells`,
+  `checks` (from `tests/`), and `templates.default` (`templates/project/`).
 - `lib/mk-foundry-environment.nix`: the factory. It builds:
   - `package` via `nix/foundryvtt/default.nix`: a `requireFile` derivation
     that unzips `FoundryVTT-<version>.zip` from the store and wraps the entry
@@ -37,12 +38,16 @@ Checks never need a licensed Foundry archive or a running server.
     the port, and execs Foundry with forwarded args.
   - `devShell`: its shellHook exports `FOUNDRY_APP_PATH` and maintains the
     `foundryvtt-api` symlink at the Git root, plus `foundryvtt-api.md` (a link
-    to `docs/foundry-sources.md`), then appends the user `shellHook`.
+    to `docs/foundry-sources.md`) and `foundry-dev-docs` (a link to
+    `docs/`), then appends the user `shellHook`.
   - With `development` set: validates it with `assertMsg` (slugs, command
     lists, ports), serialises it plus `foundryVersion`, `foundryLauncher` and
     `git` paths to a JSON config file, and wraps
     `node tools/start-dev.mjs <config.json> "$@"` as `start-dev`
-    (`devLauncher`, with `passthru.config`/`configFile`).
+    (`devLauncher`, with `passthru.config`/`configFile`). The scripts run from
+    `tools`, a store directory with the non-test `tools/*.mjs`.
+  - `packsInUse` (`foundry-packs-in-use`): wraps `tools/packs-in-use.mjs`, in the
+    shell and in `start-dev`'s PATH.
 - `tools/start-dev.mjs`: the one-command dev session in plain Node (no npm
   dependencies). `main(config, args)` builds the project, links the output into
   `Data/systems|modules/<id>`, starts `start-foundry` and Chromium in their own
@@ -54,6 +59,13 @@ Checks never need a licensed Foundry archive or a running server.
   running session to restart its world through a Unix socket (`controlServer`,
   `controlRequest`). `followBrowser` prints the tab's errors as `[browser]`
   lines. Helpers are exported for the tests.
+- `tools/foundry-test.mjs`: `start-dev test`. Bundles the project's suites with
+  esbuild, finds the session and its `/game` tab, and reports. `runSuite` in
+  `tools/foundry-test-page.mjs` is serialized into the tab, so it must stay
+  self-contained: it refuses a wrong session, runs the suite and its teardown,
+  and compares the world before and after.
+- `docs/`: guides linked into consuming projects. Check references in
+  `foundry-14-notes.md` against the sources before changing its stated version.
 - `tools/start-dev.test.mjs`: `node:test` suite using fake executables, a mock
   Foundry HTTP server and a mock CDP endpoint.
 - `tests/default.nix`: Nix checks. They swap the licensed package for a

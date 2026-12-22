@@ -245,6 +245,7 @@ let
         }
         foundryDevLink foundryvtt-api "$FOUNDRY_APP_PATH"
         foundryDevLink foundryvtt-api.md "${../docs/foundry-sources.md}"
+        foundryDevLink foundry-dev-docs "${../docs}"
         unset -f foundryDevLink
       fi
       unset repositoryRoot

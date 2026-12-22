@@ -157,6 +157,7 @@ let
         test "$CUSTOM_HOOK" = loaded
         test "$(readlink "$root/foundryvtt-api")" = "$FOUNDRY_APP_PATH"
         grep -q "Finding things in Foundry's sources" "$root/foundryvtt-api.md"
+        test -f "$root/foundry-dev-docs/live-verification.md"
         if declare -F foundryDevLink; then exit 1; fi
         test -f "$FOUNDRY_APP_PATH/main.js"
         mkdir -p "packs dir/weapons"
@@ -184,6 +185,11 @@ let
         echo mine > "$root/foundryvtt-api.md"
         source ${hook}
         test "$(cat "$root/foundryvtt-api.md")" = mine
+        rm "$root/foundry-dev-docs"
+        mkdir "$root/foundry-dev-docs"
+        source ${hook}
+        test ! -L "$root/foundry-dev-docs"
+        test -z "$(ls -A "$root/foundry-dev-docs")"
         cd "$TMPDIR"
         unset FOUNDRY_DATA_PATH
         if start-foundry; then exit 1; fi
