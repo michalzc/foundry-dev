@@ -30,6 +30,16 @@ let
       file: file.hasExt "mjs" && !(pkgs.lib.hasSuffix ".test.mjs" file.name)
     ) ../tools;
   };
+  # docs/agents and docs/adr are about this repository, not its consumers.
+  docs = pkgs.lib.fileset.toSource {
+    root = ../docs;
+    fileset = pkgs.lib.fileset.difference ../docs (
+      pkgs.lib.fileset.unions [
+        (pkgs.lib.fileset.maybeMissing ../docs/agents)
+        (pkgs.lib.fileset.maybeMissing ../docs/adr)
+      ]
+    );
+  };
   packsInUse = pkgs.writeShellApplication {
     name = "foundry-packs-in-use";
     text = ''
@@ -261,7 +271,7 @@ let
         }
         foundryDevLink foundryvtt-api "$FOUNDRY_APP_PATH"
         foundryDevLink foundryvtt-api.md "${../docs/foundry-sources.md}"
-        foundryDevLink foundry-dev-docs "${../docs}"
+        foundryDevLink foundry-dev-docs "${docs}"
         unset -f foundryDevLink
       fi
       unset repositoryRoot
