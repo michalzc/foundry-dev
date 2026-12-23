@@ -16,10 +16,8 @@ This is a single-context repo:
 ```
 /
 ├── GLOSSARY.md
-├── docs/adr/
-│   ├── 0001-event-sourced-orders.md
-│   └── 0002-postgres-for-write-model.md
-└── src/
+└── docs/adr/
+    └── NNNN-<decision>.md
 ```
 
 ## Use the glossary's vocabulary
