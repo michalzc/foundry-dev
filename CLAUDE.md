@@ -39,7 +39,7 @@ Checks never need a licensed Foundry archive or a running server.
   - `devShell`: its shellHook exports `FOUNDRY_APP_PATH` and maintains the
     `foundryvtt-api` symlink at the Git root, plus `foundryvtt-api.md` (a link
     to `docs/foundry-sources.md`) and `foundry-dev-docs` (a link to
-    `docs/`), then appends the user `shellHook`.
+    `docs/` without `agents/` and `adr/`), then appends the user `shellHook`.
   - With `development` set: validates it with `assertMsg` (slugs, command
     lists, ports), serialises it plus `foundryVersion`, `foundryLauncher` and
     `git` paths to a JSON config file, and wraps
