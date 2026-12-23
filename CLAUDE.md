@@ -64,7 +64,8 @@ Checks never need a licensed Foundry archive or a running server.
   `tools/foundry-test-page.mjs` is serialized into the tab, so it must stay
   self-contained: it refuses a wrong session, runs the suite and its teardown,
   and compares the world before and after.
-- `docs/`: guides linked into consuming projects. Check references in
+- `docs/`: guides linked into consuming projects, except `docs/agents/` and
+  `docs/adr/`, which are for this repository only. Check references in
   `foundry-14-notes.md` against the sources before changing its stated version.
 - `tools/start-dev.test.mjs`: `node:test` suite using fake executables, a mock
   Foundry HTTP server and a mock CDP endpoint.
@@ -84,3 +85,17 @@ Checks never need a licensed Foundry archive or a running server.
   don't get `FOUNDRY_ADMIN_*`. Short-lived helpers such as `git` and esbuild may:
   these are local development instances.
 - A new `start-dev` feature needs tests and a README update.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs are tracked in GitHub Issues (`michalzc/foundry-dev`) through the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default roles, each label named after its role. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.

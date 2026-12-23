@@ -158,6 +158,8 @@ let
         test "$(readlink "$root/foundryvtt-api")" = "$FOUNDRY_APP_PATH"
         grep -q "Finding things in Foundry's sources" "$root/foundryvtt-api.md"
         test -f "$root/foundry-dev-docs/live-verification.md"
+        test ! -e "$root/foundry-dev-docs/agents"
+        test ! -e "$root/foundry-dev-docs/adr"
         if declare -F foundryDevLink; then exit 1; fi
         test -f "$FOUNDRY_APP_PATH/main.js"
         mkdir -p "packs dir/weapons"
