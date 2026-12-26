@@ -1,10 +1,13 @@
 {
   description = "Reusable Foundry VTT system and module development environments";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    backlog-md.url = "github:MrLesk/Backlog.md";
+  };
 
   outputs =
-    { self, nixpkgs }:
+    { self, nixpkgs, backlog-md, ... }:
     let
       systems = [
         "x86_64-linux"
@@ -25,6 +28,7 @@
         {
           default = pkgs.mkShell {
             packages = [
+              backlog-md.packages.${system}.default
               pkgs.nil
               pkgs.nixd
               pkgs.nixfmt
