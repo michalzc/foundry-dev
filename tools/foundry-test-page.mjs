@@ -42,6 +42,7 @@ export async function runSuite(options, page, load) {
     }
 
     const errors = [];
+    const errorContexts = [];
     const checks = [];
     const skipped = {};
     const notes = {};
@@ -51,11 +52,31 @@ export async function runSuite(options, page, load) {
     catch (error) { return { refused: `Cannot record the world's state: ${error.message}` }; }
     const opened = new Set(windows.keys());
 
+    let activeSection = null;
+    // What a thrown error interrupted: the suite may close its windows before the error gets here.
+    const thrownContexts = new Map();
+    function failureContext(section = activeSection) {
+      const applications = [];
+      for (const [id, app] of windows) {
+        try {
+          // Without the interface that is always there, such as the sidebar.
+          if (opened.has(id) && !app.hasFrame) continue;
+          const tabs = Object.entries(app.tabGroups ?? {}).filter(([, tab]) => tab && typeof tab === 'string');
+          applications.push({ id: String(id), name: app.constructor.name, tabs: Object.fromEntries(tabs) });
+        } catch { /* An unreadable window must not replace the failure. */ }
+      }
+      return section === null && !applications.length ? null : { section, applications };
+    }
+    const fail = error => {
+      errors.push(text(error));
+      errorContexts.push(thrownContexts.get(error) ?? failureContext());
+    };
+
     const originalError = console.error;
     const allowed = allowedErrors.map(pattern => new RegExp(pattern));
     const record = error => {
       const message = text(error);
-      if (!allowed.some(pattern => pattern.test(message))) errors.push(message);
+      if (!allowed.some(pattern => pattern.test(message))) fail(error);
     };
     console.error = (...args) => {
       record(args.map(value => value instanceof Error || value?.stack ? text(value) : String(value)).join(' '));
@@ -68,8 +89,18 @@ export async function runSuite(options, page, load) {
 
     const context = {
       check(name, ok, detail) {
-        checks.push({ name: String(name), ok: Boolean(ok), ...(!ok && detail !== undefined ? { detail: typeof detail === 'string' ? detail : JSON.stringify(detail) ?? String(detail) } : {}) });
+        const failure = ok ? null : failureContext();
+        checks.push({ name: String(name), ok: Boolean(ok), ...(!ok && detail !== undefined ? { detail: typeof detail === 'string' ? detail : JSON.stringify(detail) ?? String(detail) } : {}), ...(failure && { context: failure }) });
         return Boolean(ok);
+      },
+      async section(name, run) {
+        const previous = activeSection;
+        const current = activeSection = String(name);
+        try { return await run(); }
+        catch (error) {
+          if (!thrownContexts.has(error)) thrownContexts.set(error, failureContext(current));
+          throw error;
+        } finally { activeSection = previous; }
       },
       defer(task) { tasks.push(task); },
       skip(name, reason) { skipped[name] = String(reason); },
@@ -79,7 +110,11 @@ export async function runSuite(options, page, load) {
         for (;;) {
           const value = await condition();
           if (value) return value;
-          if (Date.now() >= end) throw new Error(`Timed out after ${limit} ms waiting for ${description}`);
+          if (Date.now() >= end) {
+            const error = new Error(`Timed out after ${limit} ms waiting for ${description}`);
+            thrownContexts.set(error, failureContext());
+            throw error;
+          }
           await wait(50);
         }
       },
@@ -88,7 +123,8 @@ export async function runSuite(options, page, load) {
     let confirmed = true;
     try {
       try { await load()(context); }
-      catch (error) { errors.push(text(error)); }
+      catch (error) { fail(error); }
+      activeSection = 'teardown';
       for (const task of tasks.reverse()) {
         try { await task(); }
         catch (error) { cleanup.push(`teardown failed: ${text(error)}`); }
@@ -123,7 +159,7 @@ export async function runSuite(options, page, load) {
       page.removeEventListener('unhandledrejection', onRejection);
     }
     // Sent as JSON, so a note that cannot be serialized does not lose the result.
-    const result = { checks, errors, skipped, cleanup, confirmed };
+    const result = { checks, errors, errorContexts, skipped, cleanup, confirmed };
     try { return JSON.parse(JSON.stringify({ ...result, notes })); }
     catch (error) { return { ...result, notes: {}, errors: [...errors, `Notes cannot be serialized: ${error.message}`] }; }
   });

@@ -80,15 +80,27 @@ async function evaluateSuite(state, source, options, signal) {
   }
 }
 
+function contextLine({ section, applications }) {
+  const open = applications.map(({ name, tabs }) => {
+    const active = Object.entries(tabs).map(([group, tab]) => `${group}=${tab}`).join(', ');
+    return active ? `${name} (${active})` : name;
+  });
+  return `    ${[section !== null && `section: ${section}`, open.length && `open: ${open.join(', ')}`].filter(Boolean).join('; ')}`;
+}
+
 function printSuite(entry, verbose) {
-  const { suite, status, checks = [], errors = [], cleanup = [], skipped = {}, notes = {}, error } = entry;
+  const { suite, status, checks = [], errors = [], errorContexts = [], cleanup = [], skipped = {}, notes = {}, error } = entry;
   const print = status === 'passed' ? console.log : console.error;
   print(`${status.toUpperCase()} ${suite}: ${checks.filter(check => check.ok).length} of ${checks.length} checks passed`);
-  for (const { name, ok, detail } of checks) {
+  for (const { name, ok, detail, context } of checks) {
     if (!ok) print(`  failed: ${name}${detail === undefined ? '' : `: ${detail}`}`);
     else if (verbose) print(`  passed: ${name}`);
+    if (context) print(contextLine(context));
   }
-  for (const text of errors) print(`  error: ${text}`);
+  for (const [index, text] of errors.entries()) {
+    print(`  error: ${text}`);
+    if (errorContexts[index]) print(contextLine(errorContexts[index]));
+  }
   for (const text of cleanup) print(`  cleanup: ${text}`);
   for (const [name, reason] of Object.entries(skipped)) print(`  skipped: ${name}: ${reason}`);
   if (error) print(`  ${error}`);

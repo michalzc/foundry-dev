@@ -172,6 +172,66 @@ test('console errors, uncaught errors and rejections fail the suite', async () =
   assert.match(errors[3], /Timed out after 10 ms waiting for the dialog/);
 });
 
+test('failures keep the section, open windows and active tabs of the moment they happened', async () => {
+  const { page } = fakePage();
+  const windows = page.foundry.applications.instances;
+  windows.set('journal', new (class JournalSheet { hasFrame = true; })());
+  const applications = tab => [
+    { id: 'journal', name: 'JournalSheet', tabs: {} },
+    { id: 'sheet', name: 'CharacterSheet', tabs: { primary: tab } },
+  ];
+  const result = await runSuite(options, page, () => async ({ check, defer, section, until }) => {
+    const sheet = new (class CharacterSheet { tabGroups = { primary: 'skills', unset: null }; })();
+    windows.set('sheet', sheet);
+    defer(() => { windows.delete('sheet'); page.console.error('late'); });
+    assert.equal(await section('rolls', () => check('total', false) || 'value'), 'value');
+    page.console.error('between');
+    await section('sheet', async () => {
+      sheet.tabGroups.primary = 'magic';
+      await section('spells', () => { throw 'broke'; }).catch(error => assert.equal(error, 'broke'));
+      page.console.error('after');
+      try { await until(() => false, 1, 'the spell'); }
+      finally { windows.delete('sheet'); }
+    });
+  });
+  assert.deepEqual(result.checks, [{ name: 'total', ok: false, context: { section: 'rolls', applications: applications('skills') } }]);
+  assert.deepEqual(result.errors.map(error => error.match(/between|after(?! 1)|the spell|late/)[0]), ['between', 'after', 'the spell', 'late']);
+  assert.deepEqual(result.errorContexts, [
+    { section: null, applications: applications('skills') },
+    { section: 'sheet', applications: applications('magic') },
+    { section: 'sheet', applications: applications('magic') },
+    { section: 'teardown', applications: applications('').slice(0, 1) },
+  ]);
+  assert.deepEqual(result.cleanup, []);
+});
+
+test('an error thrown in a section keeps its context, whatever was thrown', async () => {
+  for (const [thrown, message] of [[Object.freeze(new Error('broke')), /broke/], ['broke', /^broke$/], [undefined, /^undefined$/]]) {
+    const { page } = fakePage();
+    const { errors, errorContexts } = await runSuite(options, page, () => ({ section }) =>
+      section('outer', () => section('inner', () => { throw thrown; })));
+    assert.equal(errors.length, 1);
+    assert.match(errors[0], message);
+    assert.deepEqual(errorContexts, [{ section: 'inner', applications: [] }]);
+  }
+});
+
+test('unreadable windows and teardown errors preserve the original error', { timeout: 10000 }, async () => {
+  const { page } = fakePage();
+  const windows = page.foundry.applications.instances;
+  const result = await runSuite(options, page, () => ({ defer, section }) => {
+    windows.set('broken', { get tabGroups() { throw new Error('unreadable'); } });
+    windows.set('dialog', new (class RollDialog {})());
+    defer(() => { windows.delete('broken'); windows.delete('dialog'); throw new Error('delete failed'); });
+    return section('rolls', () => { throw new Error('roll failed'); });
+  });
+  assert.equal(result.errors.length, 1);
+  assert.match(result.errors[0], /roll failed/);
+  assert.deepEqual(result.errorContexts, [{ section: 'rolls', applications: [{ id: 'dialog', name: 'RollDialog', tabs: {} }] }]);
+  assert.equal(result.cleanup.length, 1);
+  assert.match(result.cleanup[0], /^teardown failed: .*delete failed/);
+});
+
 test('suites cannot overlap, and a failed comparison is unconfirmed', async () => {
   const { page } = fakePage();
   let inner;
@@ -285,6 +345,26 @@ test('failures are named in text and JSON, and later suites still run', bundling
   assert.equal(json.code, 1);
   assert.equal(json.stderr, '');
   assert.equal(JSON.parse(json.stdout).suites[0].status, 'failed');
+});
+
+test('the context of a failure is reported in text and JSON', bundling, async t => {
+  const { run } = await project(t, { suites: { failing: `export default ({ check, defer, section }) => section('rolls', () => {
+    const windows = window.foundry.applications.instances;
+    windows.set('sheet', new (class CharacterSheet { tabGroups = { primary: 'skills', side: 'notes' }; })());
+    windows.set('dialog', new (class RollDialog {})());
+    defer(() => { windows.delete('sheet'); windows.delete('dialog'); });
+    check('total', false, '7, not 8');
+    throw 'broke';
+  });` } });
+  const { stderr } = await run();
+  const line = ' {4}section: rolls; open: CharacterSheet \\(primary=skills, side=notes\\), RollDialog\\n';
+  assert.match(stderr, new RegExp(` {2}failed: total: 7, not 8\\n${line} {2}error: broke\\n${line}`));
+  const [suite] = JSON.parse((await run('--json')).stdout).suites;
+  const context = { section: 'rolls', applications: [
+    { id: 'sheet', name: 'CharacterSheet', tabs: { primary: 'skills', side: 'notes' } }, { id: 'dialog', name: 'RollDialog', tabs: {} },
+  ] };
+  assert.deepEqual(suite.checks, [{ name: 'total', ok: false, detail: '7, not 8', context }]);
+  assert.deepEqual([suite.errors, suite.errorContexts], [['broke'], [context]]);
 });
 
 test('problems before a suite is sent say that nothing ran', bundling, async t => {

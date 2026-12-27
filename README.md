@@ -470,6 +470,18 @@ that the comparison itself failed. The remaining suites are not started. Inspect
 `checks`, `errors`, `cleanup`, `skipped` and `notes`. If the run stopped early, the reason
 is in an `error`: on the suite if its cleanup is unconfirmed, otherwise at the top level.
 
+Failures say where they happened, in text on the line below them. In JSON, a failed check
+has a `context`, and `errorContexts` lists one for each of the `errors`, in the same order:
+
+```json
+{ "section": "rolls", "applications": [{ "id": "sheet-1", "name": "CharacterSheet", "tabs": { "primary": "skills" } }] }
+```
+
+`section` is `null` outside a [section](docs/live-verification.md#write-a-suite), and
+`applications` leaves out Foundry's permanent interface, such as the sidebar. Without a
+section or an open window, a check has no `context`, and the entry in `errorContexts` is
+`null` or, at the end of the list, may be missing.
+
 ### Building packs while a world is open
 
 Foundry keeps a running world's packs open, and rebuilding them underneath it can corrupt
