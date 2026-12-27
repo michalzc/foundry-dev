@@ -1,0 +1,21 @@
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      # Evaluates the outputs for the platforms the runner cannot build.
+      - name: Evaluate all systems
+        run: nix flake check --all-systems --no-build
+      - name: Run the checks
+        run: nix flake check --print-build-logs

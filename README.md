@@ -589,7 +589,11 @@ More in [Verifying a change in a running Foundry](docs/live-verification.md).
 ```sh
 nix fmt -- flake.nix lib/*.nix nix/*/*.nix tests/*.nix templates/project/flake.nix
 nix flake check
+nix flake check --all-systems --no-build
 ```
+
+The last command evaluates the outputs for the platforms the first check skips.
+GitHub runs both checks on pull requests and on pushes to `master`.
 
 Checks package synthetic archives using both supported layouts (`main.js` and
 `resources/app/main.js`) with Node.js 22 and 24. They exercise default data
