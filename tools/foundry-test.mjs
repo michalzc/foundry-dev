@@ -11,7 +11,7 @@ export function testArguments(args, settings) {
   try {
     ({ values } = parseArgs({ args, options: {
       suite: { type: 'string', multiple: true }, timeout: { type: 'string' },
-      verbose: { type: 'boolean' }, json: { type: 'boolean' },
+      verbose: { type: 'boolean' }, json: { type: 'boolean' }, 'fail-fast': { type: 'boolean' },
     } }));
   } catch (error) { throw new Error(`${error.message}\nUsage: ${TEST_USAGE}`, { cause: error }); }
   const names = [...new Set(values.suite ?? settings.default)];
@@ -24,7 +24,7 @@ export function testArguments(args, settings) {
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > 3600000) {
     throw new Error('--timeout must be 1 to 3600000 milliseconds.');
   }
-  return { names, timeout, verbose: values.verbose === true, json: values.json === true };
+  return { names, timeout, verbose: values.verbose === true, json: values.json === true, failFast: values['fail-fast'] === true };
 }
 
 // Bundles a suite and its imports in memory, as the body of a function that
@@ -107,7 +107,7 @@ export async function testSession(config, root, file, args) {
   let code = 0;
   try {
     if (!config.test) throw new Error('No suites are configured. Set development.test in flake.nix.');
-    const { names, timeout, verbose } = testArguments(args, config.test);
+    const { names, timeout, verbose, failFast } = testArguments(args, config.test);
     report.suites = names.map(suite => ({ suite, status: 'not-run' }));
     const { role, collections, settings } = config.test;
     const allowedErrors = checkPatterns(config.test.allowedErrors ?? []);
@@ -148,7 +148,7 @@ export async function testSession(config, root, file, args) {
       }
       if (entry.status === 'failed') code = 1;
       if (!json) printSuite(entry, verbose);
-      if (entry.error) break;
+      if (entry.error || (failFast && entry.status === 'failed')) break;
     }
   } catch (error) {
     code ||= 1;
