@@ -169,6 +169,8 @@ let
         if [[ -d /proc/self/fd ]]; then
           if foundry-packs-in-use "packs dir" 2> log; then exit 1; fi
           grep 'Foundry has weapons open' log
+          if foundry-packs-in-use --json "packs dir" > result.json; then exit 1; fi
+          test "$(cat result.json)" = '{"status":"in-use","packs":["weapons"]}'
         fi
         exec 9>&-
         foundry-packs-in-use "packs dir"

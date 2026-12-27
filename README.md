@@ -485,6 +485,31 @@ is on PATH in the dev shell, with or without `development`, and in the commands
 `start-dev` runs; elsewhere, such as in CI, it is not. It reads `/proc`, so on macOS it
 only warns and exits 0. It cannot see processes of other users. It is a check, not a lock: a world opened later is not noticed.
 
+A script that deletes packs should use `foundry-packs-in-use --json build/packs`. It prints one
+object to stdout, and never reports a check it could not make as idle:
+
+| `status` | Exit code | Meaning | Other fields |
+| --- | --- | --- | --- |
+| `idle` | 0 | No pack is open | `packs`: `[]` |
+| `missing` | 0 | The packs directory does not exist | `packs`: `[]` |
+| `in-use` | 1 | A process has packs open | `packs`: their names, sorted |
+| `unavailable` | 3 | The check could not be made, for example without `/proc` | `reason`: text for people |
+
+Wrong usage exits 2 and prints no object. Unlike the plain check, `--json` also sees packs that
+processes of other users have locked. It does not see a Foundry on another machine or in
+another container or virtual machine that shares the directory.
+
+Delete only on `idle` or `missing`. Treat everything else as not checked, including output
+that is not such an object:
+
+- **The command is missing**, as in CI: a shell exits with 127, and Node's `spawn` or
+  `spawnSync` reports an `ENOENT` error instead of an exit code. An older foundry-dev without
+  `--json` exits 2 and prints nothing to stdout. Decide in the script whether to stop or to
+  fall back to a check of its own.
+- **A world opens after the check.** The result describes the moment of the check and holds no
+  lock. Check immediately before deleting, after any slow build step, check all packs before
+  deleting the first, and don't launch a world until the script is done.
+
 ## Development workflow
 
 This section assumes a project with `development` configured, as above.
