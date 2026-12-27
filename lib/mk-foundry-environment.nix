@@ -31,7 +31,7 @@ let
     ) ../tools;
   };
   # docs/agents and docs/adr are about this repository, not its consumers.
-  docs = pkgs.lib.fileset.toSource {
+  docsSource = pkgs.lib.fileset.toSource {
     root = ../docs;
     fileset = pkgs.lib.fileset.difference ../docs (
       pkgs.lib.fileset.unions [
@@ -40,6 +40,12 @@ let
       ]
     );
   };
+  # README.md documents shared tool contracts for consuming projects.
+  docs = pkgs.runCommand "foundry-dev-docs" { } ''
+    mkdir -p "$out"
+    cp -r --no-preserve=mode ${docsSource}/. "$out/"
+    cp --no-preserve=mode ${../README.md} "$out/README.md"
+  '';
   packsInUse = pkgs.writeShellApplication {
     name = "foundry-packs-in-use";
     text = ''

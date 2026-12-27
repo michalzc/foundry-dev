@@ -43,8 +43,8 @@ both `nix flake check` commands on pull requests and `master`.
     the port, and execs Foundry with forwarded args.
   - `devShell`: its shellHook exports `FOUNDRY_APP_PATH` and maintains the
     `foundryvtt-api` symlink at the Git root, plus `foundryvtt-api.md` (a link
-    to `docs/foundry-sources.md`) and `foundry-dev-docs` (a link to
-    `docs/` without `agents/` and `adr/`), then appends the user `shellHook`.
+    to `docs/foundry-sources.md`) and `foundry-dev-docs` (a link to `README.md`
+    and `docs/` without `agents/` and `adr/`), then appends the user `shellHook`.
   - With `development` set: validates it with `assertMsg` (slugs, command
     lists, ports), serialises it plus `foundryVersion`, `foundryLauncher` and
     `git` paths to a JSON config file, and wraps

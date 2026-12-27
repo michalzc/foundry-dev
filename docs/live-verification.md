@@ -2,7 +2,7 @@
 
 For people and coding agents working on a project with `development` configured.
 Commands and options are in the [foundry-dev README](https://github.com/michalzc/foundry-dev#readme);
-the dev shell links this directory as `foundry-dev-docs`.
+the dev shell links this directory's files and that README as `foundry-dev-docs`.
 
 ## Start or attach
 
