@@ -4,9 +4,9 @@ title: Simplify consumer flake outputs and offer Backlog.md
 status: To Do
 assignee: []
 created_date: '2026-12-27T00:13:19Z'
-updated_date: '2026-12-27T00:20:33Z'
+updated_date: '2026-12-27T14:47:45Z'
 field_updated_at:
-  content: '2026-12-27T00:20:33.419Z'
+  content: '2026-12-27T14:47:45.375Z'
 labels:
   - ready-for-agent
 milestone: m-0
@@ -22,7 +22,7 @@ workflow_history:
 <!-- SECTION:DESCRIPTION:BEGIN -->
 ## What to build
 
-Four systems repeat shell, app, package and formatter definitions. Offer an optional helper using the existing Backlog.md input.
+Four systems repeat shell, app, package and formatter definitions. Offer an optional helper for them. Backlog.md is already packaged here as `packages.<system>.backlog-md`, so the helper only needs a way to include it.
 
 Workspace .::doc-1 (December 2026 tooling review)
 <!-- SECTION:DESCRIPTION:END -->
