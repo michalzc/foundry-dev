@@ -89,7 +89,7 @@ function contextLine({ section, applications }) {
 }
 
 function printSuite(entry, verbose) {
-  const { suite, status, checks = [], errors = [], errorContexts = [], cleanup = [], skipped = {}, notes = {}, error } = entry;
+  const { suite, status, checks = [], errors = [], errorContexts = [], cleanup = [], cleanupContexts = [], skipped = {}, notes = {}, error } = entry;
   const print = status === 'passed' ? console.log : console.error;
   print(`${status.toUpperCase()} ${suite}: ${checks.filter(check => check.ok).length} of ${checks.length} checks passed`);
   for (const { name, ok, detail, context } of checks) {
@@ -97,11 +97,12 @@ function printSuite(entry, verbose) {
     else if (verbose) print(`  passed: ${name}`);
     if (context) print(contextLine(context));
   }
-  for (const [index, text] of errors.entries()) {
-    print(`  error: ${text}`);
-    if (errorContexts[index]) print(contextLine(errorContexts[index]));
+  for (const [label, texts, contexts] of [['error', errors, errorContexts], ['cleanup', cleanup, cleanupContexts]]) {
+    for (const [index, text] of texts.entries()) {
+      print(`  ${label}: ${text}`);
+      if (contexts[index]) print(contextLine(contexts[index]));
+    }
   }
-  for (const text of cleanup) print(`  cleanup: ${text}`);
   for (const [name, reason] of Object.entries(skipped)) print(`  skipped: ${name}: ${reason}`);
   if (error) print(`  ${error}`);
   if (verbose && Object.keys(notes).length) print(`  notes: ${JSON.stringify(notes, null, 2)}`);
@@ -154,6 +155,7 @@ export async function testSession(config, root, file, args) {
         Object.assign(entry, details);
         if (!details.checks.length && !Object.keys(details.skipped).length && !details.errors.length) {
           entry.errors.push('The suite recorded no checks.');
+          entry.errorContexts.push(null);
         }
         entry.status = entry.errors.length || entry.cleanup.length || entry.checks.some(check => !check.ok) ? 'failed' : 'passed';
         if (!confirmed) entry.error = 'Cleanup unconfirmed. Inspect the world before running it again.';

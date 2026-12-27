@@ -111,8 +111,13 @@ test('the sidebar\'s own token directory may open late, but not a popped-out one
   const open = () => ({ check }) => { check('ok', true); page.foundry.applications.instances.set('tokens-tab', tab); };
   assert.deepEqual((await runSuite(options, page, open)).cleanup, []);
   page.foundry.applications.instances.delete('tokens-tab');
+  const failing = context => { open()(context); context.check('total', false); };
+  assert.deepEqual((await runSuite(options, page, () => failing)).checks.at(-1), { name: 'total', ok: false });
+  page.foundry.applications.instances.delete('tokens-tab');
   tab.element.parentElement = {};
   assert.deepEqual((await runSuite(options, page, open)).cleanup, ['open window: tokens-tab (Object)']);
+  page.foundry.applications.instances.delete('tokens-tab');
+  assert.deepEqual((await runSuite(options, page, () => failing)).checks.at(-1).context.applications, [{ id: 'tokens-tab', name: 'Object', tabs: {} }]);
 });
 
 test('saving a setting or fog for the first time is not a leak, but a changed value is', async () => {
@@ -232,6 +237,64 @@ test('unreadable windows and teardown errors preserve the original error', { tim
   assert.match(result.cleanup[0], /^teardown failed: .*delete failed/);
 });
 
+test('a teardown failure keeps its context, next to the cleanup it belongs to', { timeout: 10000 }, async () => {
+  const { page, actors } = fakePage();
+  const windows = page.foundry.applications.instances;
+  const result = await runSuite(options, page, () => ({ defer, section }) => {
+    windows.set('sheet', new (class CharacterSheet { tabGroups = { primary: 'skills' }; })());
+    actors.set('leak', {});
+    defer(() => { windows.delete('sheet'); });
+    defer(() => { throw new Error('delete failed'); });
+    defer(() => section('reset', () => { throw new Error('reset failed'); }));
+  });
+  const applications = [{ id: 'sheet', name: 'CharacterSheet', tabs: { primary: 'skills' } }];
+  assert.deepEqual(result.cleanup.map(text => text.match(/reset failed|delete failed|added Actor: leak/)?.[0]), ['reset failed', 'delete failed', 'added Actor: leak']);
+  assert.deepEqual(result.cleanupContexts, [{ section: 'reset', applications }, { section: 'teardown', applications }, null]);
+});
+
+test('a rejection left floating belongs to the section it started in', async () => {
+  const { page, listeners } = fakePage();
+  // As in the browser: after the pending microtasks, before the next timer.
+  const reject = message => process.nextTick(() => listeners.get('unhandledrejection')({ reason: new Error(message) }));
+  const { errors, errorContexts } = await runSuite(options, page, () => async ({ section }) => {
+    await section('first', () => reject('one'));
+    await section('second', () => reject('two'));
+    reject('three');
+  });
+  assert.deepEqual(errors.map(error => error.match(/one|two|three/)[0]), ['one', 'two', 'three']);
+  assert.deepEqual(errorContexts.map(context => context?.section), ['first', 'second', undefined]);
+});
+
+test('an equal value thrown later does not get the context of the first', async () => {
+  const suites = {
+    'in a section': [({ section }) => section('second', () => { throw 'broke'; }), 'second'],
+    'outside sections': [({ check }) => { check('caught', true); throw 'broke'; }, undefined],
+  };
+  for (const [name, [later, expected]] of Object.entries(suites)) {
+    const { errorContexts } = await runSuite(options, fakePage().page, () => async context => {
+      await context.section('first', () => { throw 'broke'; }).catch(() => {});
+      await later(context);
+    });
+    assert.deepEqual(errorContexts.map(context => context?.section), [expected], name);
+  }
+});
+
+test('logging a caught error keeps the section it was thrown in', async () => {
+  const { page } = fakePage();
+  const { errors, errorContexts } = await runSuite(options, page, () => async ({ section }) => {
+    await section('rolls', () => { throw new Error('broke'); }).catch(error => page.console.error('Roll:', error));
+    page.console.error('unrelated');
+  });
+  assert.match(errors[0], /^Roll: .*broke/);
+  assert.deepEqual(errorContexts, [{ section: 'rolls', applications: [] }, null]);
+});
+
+test('every error has an entry in errorContexts, also one the runner adds', async () => {
+  const { errors, errorContexts } = await runSuite(options, fakePage().page, () => ({ note }) => { note('size', 1n); });
+  assert.match(errors[0], /Notes cannot be serialized/);
+  assert.deepEqual(errorContexts, [null]);
+});
+
 test('suites cannot overlap, and a failed comparison is unconfirmed', async () => {
   const { page } = fakePage();
   let inner;
@@ -341,6 +404,8 @@ test('failures are named in text and JSON, and later suites still run', bundling
   assert.match(text.stderr, /FAILED failing: 0 of 1 checks passed\n {2}failed: total: 7, not 8\n {2}skipped: opponent: no scene/);
   assert.match(text.stderr, /recorded no checks/);
   assert.match(text.stdout, /PASSED passing: 1 of 1 checks passed\n {2}passed: ok/);
+  const [empty] = JSON.parse((await run('--json', '--suite=empty')).stdout).suites;
+  assert.deepEqual([empty.errors.length, empty.errorContexts], [1, [null]]);
   const json = await run('--json', '--suite=failing');
   assert.equal(json.code, 1);
   assert.equal(json.stderr, '');
@@ -372,19 +437,20 @@ test('the context of a failure is reported in text and JSON', bundling, async t 
     const windows = window.foundry.applications.instances;
     windows.set('sheet', new (class CharacterSheet { tabGroups = { primary: 'skills', side: 'notes' }; })());
     windows.set('dialog', new (class RollDialog {})());
-    defer(() => { windows.delete('sheet'); windows.delete('dialog'); });
+    defer(() => { windows.delete('sheet'); windows.delete('dialog'); throw 'stuck'; });
     check('total', false, '7, not 8');
     throw 'broke';
   });` } });
   const { stderr } = await run();
   const line = ' {4}section: rolls; open: CharacterSheet \\(primary=skills, side=notes\\), RollDialog\\n';
-  assert.match(stderr, new RegExp(` {2}failed: total: 7, not 8\\n${line} {2}error: broke\\n${line}`));
+  assert.match(stderr, new RegExp(` {2}failed: total: 7, not 8\\n${line} {2}error: broke\\n${line} {2}cleanup: teardown failed: stuck\\n {4}section: teardown\\n`));
   const [suite] = JSON.parse((await run('--json')).stdout).suites;
   const context = { section: 'rolls', applications: [
     { id: 'sheet', name: 'CharacterSheet', tabs: { primary: 'skills', side: 'notes' } }, { id: 'dialog', name: 'RollDialog', tabs: {} },
   ] };
   assert.deepEqual(suite.checks, [{ name: 'total', ok: false, detail: '7, not 8', context }]);
   assert.deepEqual([suite.errors, suite.errorContexts], [['broke'], [context]]);
+  assert.deepEqual([suite.cleanup, suite.cleanupContexts], [['teardown failed: stuck'], [{ section: 'teardown', applications: [] }]]);
 });
 
 test('problems before a suite is sent say that nothing ran', bundling, async t => {

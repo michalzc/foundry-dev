@@ -482,16 +482,18 @@ is in an `error`: on the suite if its cleanup is unconfirmed, otherwise at the t
 `--fail-fast` adds no `error`: the last suite that ran is `failed`, the later ones `not-run`.
 
 Failures say where they happened, in text on the line below them. In JSON, a failed check
-has a `context`, and `errorContexts` lists one for each of the `errors`, in the same order:
+has a `context`, and `errorContexts` and `cleanupContexts` have one entry for each of the
+`errors` and `cleanup` lines, in the same order:
 
 ```json
 { "section": "rolls", "applications": [{ "id": "sheet-1", "name": "CharacterSheet", "tabs": { "primary": "skills" } }] }
 ```
 
 `section` is `null` outside a [section](docs/live-verification.md#write-a-suite), and
-`applications` leaves out Foundry's permanent interface, such as the sidebar. Without a
-section or an open window, a check has no `context`, and the entry in `errorContexts` is
-`null` or, at the end of the list, may be missing.
+`applications` leaves out Foundry's permanent interface, such as the sidebar, and legacy
+ApplicationV1 windows, which are not listed. Without a section or an open window, a check has no
+`context`, and the entry in `errorContexts` is `null`. In `cleanupContexts` only a failed
+teardown task has a context; what is left over, missing or changed has `null`.
 
 ### Building packs while a world is open
 
@@ -515,12 +517,22 @@ object to stdout, and never reports a check it could not make as idle:
 | --- | --- | --- | --- |
 | `idle` | 0 | No pack is open | `packs`: `[]` |
 | `missing` | 0 | The packs directory does not exist | `packs`: `[]` |
-| `in-use` | 1 | A process has packs open | `packs`: their names, sorted |
-| `unavailable` | 3 | The check could not be made, for example without `/proc` | `reason`: text for people |
+| `in-use` | 1 | A process has packs open | `packs`: their paths in the directory, sorted |
+| `unavailable` | 3 | The check could not be made, for example without `/proc` or in a sandbox | `reason`: text for people |
 
-Wrong usage exits 2 and prints no object. Unlike the plain check, `--json` also sees packs that
-processes of other users have locked. It does not see a Foundry on another machine or in
-another container or virtual machine that shares the directory.
+Wrong usage exits 2 and prints no object. Unlike the plain check, `--json` also sees:
+
+- packs at any depth, following links, so the argument may be a single pack or a parent of the
+  packs directory. A pack is named by its path below the argument, such as `weapons` or
+  `sub/weapons`, with a link's own name rather than its target's. The argument itself is `.`.
+- packs that processes of other users have locked.
+- packs whose `LOCK` was deleted while one of your processes had them open. For another
+  user's process, a deleted one goes unnoticed.
+
+In a container or sandbox with its own PID namespace, such as a Nix build or some coding
+agents' sandboxes, the host's processes are invisible, so the status is `unavailable`: run the
+check on the host. From the host, it does not see a Foundry on another machine or in a virtual
+machine that shares the directory, and may miss one in a container.
 
 Delete only on `idle` or `missing`. Treat everything else as not checked, including output
 that is not such an object:

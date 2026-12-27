@@ -103,7 +103,8 @@ export default async ({ check, defer, until, skip, note }) => {
   unless it matches `development.test.allowedErrors`.
 - A failure is reported with its section, the open windows and their active tabs, as they
   were when it happened. In nested sections the innermost counts, and `teardown` stands
-  for the `defer` tasks. Run sections one after another, not in parallel.
+  for the `defer` tasks. Run sections one after another, not in parallel. Legacy
+  ApplicationV1 windows are not listed.
 - An error that leaves the suite outside a section is recorded after the suite's own
   `finally` blocks. Use a section, or `defer`, to keep the windows it closes in the report.
 - Afterwards the runner compares the ids of world documents, scene tokens (or only

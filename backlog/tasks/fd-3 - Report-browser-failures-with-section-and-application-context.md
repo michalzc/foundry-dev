@@ -5,11 +5,11 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-27T00:13:14Z'
-updated_date: '2026-12-27T17:07:28Z'
+updated_date: '2026-12-27T17:28:30Z'
 field_updated_at:
   status: '2026-12-27T17:07:28.190Z'
   assignee: '2026-12-27T17:04:41.241Z'
-  content: '2026-12-27T17:07:28.190Z'
+  content: '2026-12-27T17:28:30.800Z'
 labels:
   - ready-for-agent
 milestone: m-0
@@ -65,12 +65,18 @@ Workspace .::doc-1 (December 2026 tooling review)
 - `errors` stays a list of strings, so contexts are in a parallel `errorContexts`. Failed checks get an optional `context`.
 - Context is captured when a check fails or an error is logged, and when an error leaves `until` or a section. A suite that closes its windows in `finally` therefore still reports them.
 - Frameless applications that were open before the suite (sidebar, HUD, navigation) are left out.
+
+Review fixes:
+- A failed defer task has its context in the new cleanupContexts, parallel to cleanup (null for everything else). errorContexts is now always as long as errors.
+- section() and the end of the suite let one timer pass before moving on, so a rejection left floating is attributed to where it started. Checked in Chromium that the event arrives before that timer.
+- An error object is matched to its context by identity, also when it is logged. A thrown primitive is remembered only until the next check, section, until or defer task.
+- The sidebar's own late token directory is exempt in contexts as in the cleanup comparison.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Suites can name their parts with `section(name, run)`. `start-dev test` reports the section, open windows and active tabs of each failure, in text and in JSON (`context` on failed checks, `errorContexts` beside `errors`). Existing fields are unchanged, and output without a section or window is as before.
+Suites can name their parts with `section(name, run)`. `start-dev test` reports the section, open windows and active tabs of each failure, in text and in JSON: `context` on failed checks, `errorContexts` beside `errors`, and `cleanupContexts` beside `cleanup` for failed teardown tasks. Existing fields are unchanged, and output without a section or window is as before.
 
-Verified with `node --test tools/*.test.mjs` (74 passed, bundling tests included) and `nix flake check`. Not verified in a live Foundry session: the tests use a fake page. Legacy ApplicationV1 windows are not listed.
+Verified with the Node tests (bundling tests included) and `nix flake check`. Not verified in a live Foundry session: the tests use a fake page. Legacy ApplicationV1 windows are not listed, which README.md and docs/live-verification.md state.
 <!-- SECTION:FINAL_SUMMARY:END -->
