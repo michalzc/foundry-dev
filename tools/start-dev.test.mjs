@@ -323,7 +323,7 @@ for (const [packageType, foundryVersion] of [['system', '14.368'], ['module', '1
       assert.equal(unwatched.code, 1);
       assert.match(unwatched.stderr, /without --watch/);
     }
-    if (child.exitCode === null) child.kill('SIGTERM');
+    if (!child.killed) child.kill('SIGTERM');
     assert.equal(await exited, 0, output);
     assert.match(output, /^\[browser\] x$/m);
     assert.equal(await readState(join(root, '.dev', 'start-dev.json')), undefined);
@@ -969,14 +969,18 @@ test('control socket answers commands, reports errors, and replaces a stale sock
   await writeFile(path, '');
   const server = await controlServer(path, async command => {
     if (command === 'hang') return new Promise(() => {});
+    if (command === 'slow') { await delay(300); throw new Error('stopped'); }
     if (command !== 'hello') throw new Error(`Unknown command: ${command}`);
     return 'done';
   });
   assert.deepEqual(await controlRequest(path, 'hello'), { ok: true, message: 'done' });
   assert.deepEqual(await controlRequest(path, 'other'), { ok: false, message: 'Unknown command: other' });
   const hanging = assert.rejects(controlRequest(path, 'hang'), /stopped before it answered/);
+  // Closing lets a command in progress answer, but does not wait for ever.
+  const slow = controlRequest(path, 'slow');
   await delay(50);
-  await server.close();
+  await server.close(1000);
+  assert.deepEqual(await slow, { ok: false, message: 'stopped' });
   await hanging;
   await assert.rejects(controlRequest(path, 'hello'), /Cannot reach/);
   await assert.rejects(controlServer(join(path, 'x'.repeat(120)), () => {}), /too long/);
