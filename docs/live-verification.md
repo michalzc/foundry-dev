@@ -105,5 +105,7 @@ export default async ({ check, defer, until, skip, note }) => {
   never repairs them. Edits to existing documents are not detected.
 - Suites run in the joined tab. Keep it idle, and other users offline: what they
   create meanwhile is reported as left over.
+- If `development.test.allowedWorlds` is set, suites are refused in every other world. Don't
+  extend the list to get past a refusal: start a session in an approved world.
 - After "Cleanup unconfirmed", the suite may still be running. Look for its documents,
   and check whose they are before deleting any.

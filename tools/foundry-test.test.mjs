@@ -316,6 +316,34 @@ test('problems before a suite is sent say that nothing ran', bundling, async t =
   await refused(1, /No suites are configured/);
 });
 
+test('only approved worlds are tested, whatever FOUNDRY_WORLD says', bundling, async t => {
+  // The tab is in the overridden world, so nothing but the list refuses it.
+  const { page } = fakePage({ world: { id: 'my-campaign' } });
+  const { run, save, received, config } = await project(t, { page, suites: { passing, broken: 'import "./missing.mjs";' } });
+  await save({ world: 'my-campaign' });
+  const override = process.env.FOUNDRY_WORLD;
+  t.after(() => {
+    if (override === undefined) delete process.env.FOUNDRY_WORLD;
+    else process.env.FOUNDRY_WORLD = override;
+  });
+  config.test.allowedWorlds = ['example-dev', 'example-qa'];
+  for (const world of ['my-campaign', 'example-dev']) {
+    process.env.FOUNDRY_WORLD = world;
+    // The broken suite would fail to bundle if it were loaded.
+    const { code, stdout } = await run('--json');
+    assert.equal(code, 1);
+    const report = JSON.parse(stdout);
+    assert.match(report.error, /world my-campaign is not in development\.test\.allowedWorlds: example-dev, example-qa\.[^]*No suite was run/);
+    assert.deepEqual(report.suites.map(({ status }) => status), ['not-run', 'not-run']);
+  }
+  assert.equal(received.length, 0);
+  for (const allowed of [['example-dev', 'my-campaign'], null, undefined]) {
+    config.test.allowedWorlds = allowed;
+    assert.equal((await run('--suite=passing')).code, 0);
+  }
+  assert.equal(received.length, 3);
+});
+
 test('only a single game tab is used', bundling, async t => {
   for (const urls of [[], ['/join'], ['/game', '/game']]) {
     const { run, received } = await project(t, { suites: { passing }, urls });

@@ -142,6 +142,7 @@ let
           role ? "gm",
           collections ? null,
           allowedErrors ? [ ],
+          allowedWorlds ? null,
           timeout ? 180000,
         }:
         assert pkgs.lib.assertMsg (
@@ -170,6 +171,10 @@ let
           builtins.isList allowedErrors && builtins.all nonempty allowedErrors
         ) "development.test.allowedErrors must be a list of nonempty regular expressions";
         assert pkgs.lib.assertMsg (
+          allowedWorlds == null
+          || builtins.isList allowedWorlds && allowedWorlds != [ ] && builtins.all slug allowedWorlds
+        ) "development.test.allowedWorlds must be null or a nonempty list of world ids (lowercase slugs)";
+        assert pkgs.lib.assertMsg (
           builtins.isInt timeout && timeout >= 1 && timeout <= 3600000
         ) "development.test.timeout must be 1–3600000 milliseconds";
         {
@@ -180,6 +185,7 @@ let
             role
             collections
             allowedErrors
+            allowedWorlds
             timeout
             ;
           esbuild = "${pkgs.esbuild}/bin/esbuild";

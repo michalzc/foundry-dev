@@ -435,6 +435,7 @@ development.test = {
 | `role` | `"gm"` | Who must be joined: `"gm"`, or `"player"` for anyone else (e.g. `start-dev --join=Player`) |
 | `collections` | `null` | Document names whose ids are compared, e.g. `[ "Actor" "Token" ]`; `null` compares all but `Setting` and `FogExploration` |
 | `allowedErrors` | `[ ]` | Regular expressions for console and uncaught errors that don't fail a suite; `[ "." ]` allows all |
+| `allowedWorlds` | `null` | World ids suites may run in, e.g. `[ "example-dev" ]`, as a nonempty list; `null` allows any world |
 | `timeout` | `180000` | Limit per suite, 1–3600000 milliseconds |
 
 ```sh
@@ -454,6 +455,9 @@ waiting up to three seconds for them to close), and the values of `settings`. It
 reports what is left over, missing or changed. Changes to other settings go unnoticed.
 
 Suites run in the world the session uses, including one chosen with `FOUNDRY_WORLD`.
+To keep suites that write out of other worlds, list the eligible ones in `allowedWorlds`:
+in any other world `start-dev test` exits 1 before it loads a suite.
+`development.worldId` is not included by itself: list it if suites run there.
 
 | Exit code | Meaning |
 | --- | --- |
