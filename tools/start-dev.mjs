@@ -96,6 +96,7 @@ export async function controlServer(path, handle) {
   if (Buffer.byteLength(path) > SOCKET_PATH_LENGTH) throw new Error(`Socket path too long: ${path}`);
   await rm(path, { force: true });
   const sockets = new Set();
+  const answering = new Set();
   const server = net.createServer(socket => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
@@ -103,13 +104,17 @@ export async function controlServer(path, handle) {
     socket.on('error', () => {});
     socket.setEncoding('utf8');
     let answered = false;
-    const lines = lineSplitter(async line => {
+    async function answer(line) {
+      let result;
+      try { result = { ok: true, message: await handle(line) }; }
+      catch (error) { result = { ok: false, message: error.message }; }
+      await new Promise(accept => socket.end(`${JSON.stringify(result)}\n`, accept));
+    }
+    const lines = lineSplitter(line => {
       if (answered) return;
       answered = true;
-      let answer;
-      try { answer = { ok: true, message: await handle(line) }; }
-      catch (error) { answer = { ok: false, message: error.message }; }
-      socket.end(`${JSON.stringify(answer)}\n`);
+      const pending = answer(line).finally(() => answering.delete(pending));
+      answering.add(pending);
     });
     socket.on('data', lines.write);
   });
@@ -118,8 +123,12 @@ export async function controlServer(path, handle) {
     server.listen(path, accept);
   });
   return {
-    async close() {
+    // Commands in progress get up to `grace` ms to answer.
+    async close(grace = 2000) {
       const closed = new Promise(accept => server.close(accept));
+      let timer;
+      await Promise.race([Promise.all(answering), new Promise(accept => { timer = setTimeout(accept, grace); })]);
+      clearTimeout(timer);
       for (const socket of sockets) socket.destroy();
       await closed;
     },
@@ -1167,12 +1176,13 @@ export async function main(config, args = process.argv.slice(3)) {
     const deadline = Date.now() + 5000;
     while (children.size && Date.now() < deadline) await delay(100);
     signalChildren('SIGKILL');
-    process.removeListener('SIGINT', stop);
-    process.removeListener('SIGTERM', stop);
     await control?.close();
     finished = true;
     await writing.catch(() => {});
     if (ownsState) await rm(statePath, { force: true });
+    // Last, so a second signal does not interrupt the cleanup.
+    process.removeListener('SIGINT', stop);
+    process.removeListener('SIGTERM', stop);
   }
 }
 
