@@ -1,24 +1,23 @@
 {
   description = "Reusable Foundry VTT system and module development environments";
 
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    backlog-md.url = "github:MrLesk/Backlog.md";
-  };
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   outputs =
-    { self, nixpkgs, backlog-md, ... }:
+    { self, nixpkgs, ... }:
     let
       systems = [
         "x86_64-linux"
         "aarch64-linux"
-        "x86_64-darwin"
         "aarch64-darwin"
       ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
     in
     {
       lib.mkFoundryEnvironment = import ./lib/mk-foundry-environment.nix { inherit nixpkgs; };
+      packages = forAllSystems (system: {
+        backlog-md = nixpkgs.legacyPackages.${system}.callPackage ./nix/backlog-md { };
+      });
       formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt);
       devShells = forAllSystems (
         system:
@@ -28,7 +27,7 @@
         {
           default = pkgs.mkShell {
             packages = [
-              backlog-md.packages.${system}.default
+              self.packages.${system}.backlog-md
               pkgs.nil
               pkgs.nixd
               pkgs.nixfmt
@@ -42,6 +41,7 @@
         import ./tests {
           inherit system;
           inherit (self.lib) mkFoundryEnvironment;
+          inherit (self.packages.${system}) backlog-md;
           pkgs = nixpkgs.legacyPackages.${system};
         }
       );

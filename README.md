@@ -92,10 +92,17 @@ shellHook = ''
 '';
 ```
 
+The flake also packages the [Backlog.md](https://github.com/MrLesk/Backlog.md)
+release executable, so projects need no separate input for it:
+
+```nix
+extraPackages = [ foundry-dev.packages.${system}.backlog-md ];
+```
+
 The shared flake intentionally has no default Foundry package: consumers must choose
 their licensed archive. Its own `devShells` are only for working on this repository. It exports a formatter,
-template, factory, and license-free integration checks. Platform outputs cover
-x86_64/aarch64 Linux and macOS; builds are validated on x86_64 Linux here.
+template, factory, Backlog.md, and license-free integration checks. Platform outputs cover
+x86_64/aarch64 Linux and Apple Silicon macOS; builds are validated on x86_64 Linux here.
 The selected archive's native dependencies must support the target platform.
 
 ## Run and develop
@@ -580,7 +587,7 @@ More in [Verifying a change in a running Foundry](docs/live-verification.md).
 ## Work on this flake
 
 ```sh
-nix fmt -- flake.nix lib/*.nix nix/foundryvtt/*.nix tests/*.nix templates/project/flake.nix
+nix fmt -- flake.nix lib/*.nix nix/*/*.nix tests/*.nix templates/project/flake.nix
 nix flake check
 ```
 
@@ -594,3 +601,14 @@ activation flows. They do not start a licensed Foundry server.
 Run the runtime tests directly with `node --test tools/*.test.mjs`; tests that bundle
 suites are skipped if `esbuild` is not on PATH. The lock file was copied from
 flexible-d6 to preserve its toolchain baseline.
+
+To pin the latest Backlog.md release, run this from the repository root:
+
+```sh
+nix run .#backlog-md.updateScript
+nix build .#checks.x86_64-linux.backlog-md
+```
+
+It writes the version and the hashes GitHub publishes to
+`nix/backlog-md/sources.json`. Projects get the new version with
+`nix flake update foundry-dev`.

@@ -2,6 +2,7 @@
   pkgs,
   system,
   mkFoundryEnvironment,
+  backlog-md,
 }:
 let
   replaceDependency =
@@ -231,6 +232,25 @@ let
 in
 sessionChecks
 // {
+  backlog-md =
+    pkgs.runCommand "backlog-md-integration"
+      {
+        nativeBuildInputs = [
+          backlog-md
+          pkgs.git
+        ];
+      }
+      ''
+        export HOME="$TMPDIR/home"
+        mkdir -p "$HOME" project
+        cd project
+        git init -q
+        test "$(backlog --version)" = "${backlog-md.version}"
+        backlog init example --defaults --no-agent-instructions
+        backlog task create "Example task"
+        backlog task list --plain | grep 'TASK-1 - Example task'
+        touch "$out"
+      '';
   development-system = developmentCheck "system" "14.999";
   development-module = developmentCheck "module" "14.999";
   development-system-13 = developmentCheck "system" "13.999";

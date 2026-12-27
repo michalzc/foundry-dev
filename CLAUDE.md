@@ -19,15 +19,18 @@ nix flake check                                        # all checks (Nix integra
 nix build .#checks.x86_64-linux.foundry-14             # one check (see names at the end of tests/default.nix)
 node --test tools/*.test.mjs                           # runtime tests only (bundling tests need esbuild on PATH)
 node --test --test-name-pattern='<regex>' tools/start-dev.test.mjs   # single test
-nix fmt -- flake.nix lib/*.nix nix/foundryvtt/*.nix tests/*.nix templates/project/flake.nix
+nix fmt -- flake.nix lib/*.nix nix/*/*.nix tests/*.nix templates/project/flake.nix
 ```
 
 Checks never need a licensed Foundry archive or a running server.
 
 ## Architecture
 
-- `flake.nix`: exports `lib.mkFoundryEnvironment`, `formatter`, `devShells`,
-  `checks` (from `tests/`), and `templates.default` (`templates/project/`).
+- `flake.nix`: exports `lib.mkFoundryEnvironment`, `packages.<system>.backlog-md`,
+  `formatter`, `devShells`, `checks` (from `tests/`), and `templates.default`
+  (`templates/project/`).
+- `nix/backlog-md/`: the Backlog.md release executable, for this shell and for
+  consumers. `nix run .#backlog-md.updateScript` rewrites its `sources.json`.
 - `lib/mk-foundry-environment.nix`: the factory. It builds:
   - `package` via `nix/foundryvtt/default.nix`: a `requireFile` derivation
     that unzips `FoundryVTT-<version>.zip` from the store and wraps the entry
