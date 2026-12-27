@@ -16,13 +16,15 @@ env vars or behaviour.
 
 ```sh
 nix flake check                                        # all checks (Nix integration + Node tests)
+nix flake check --all-systems --no-build               # evaluate the other platforms, which the line above skips
 nix build .#checks.x86_64-linux.foundry-14             # one check (see names at the end of tests/default.nix)
 node --test tools/*.test.mjs                           # runtime tests only (bundling tests need esbuild on PATH)
 node --test --test-name-pattern='<regex>' tools/start-dev.test.mjs   # single test
 nix fmt -- flake.nix lib/*.nix nix/*/*.nix tests/*.nix templates/project/flake.nix
 ```
 
-Checks never need a licensed Foundry archive or a running server.
+Checks never need a licensed Foundry archive or a running server. GitHub runs
+both `nix flake check` commands on pull requests and `master`.
 
 ## Architecture
 
@@ -94,7 +96,7 @@ Checks never need a licensed Foundry archive or a running server.
 
 ### Issue tracker
 
-Issues and specs are tracked in GitHub Issues (`michalzc/foundry-dev`) through the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Tasks and specs live in Backlog.md (`backlog/`); pull requests are on GitHub. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
