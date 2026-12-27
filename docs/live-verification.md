@@ -92,6 +92,7 @@ export default async ({ check, defer, until, skip, note }) => {
 | Function | Purpose |
 | --- | --- |
 | `check(name, ok, detail)` | Records a result; the suite continues. Returns whether it passed. |
+| `section(name, run)` | Runs a part of the suite, names it in failures and returns its result. Await it. |
 | `defer(task)` | Runs after the suite, last one first, even if the suite failed. |
 | `until(condition, timeout, description)` | Waits for a truthy value and returns it. Throws after `timeout` ms (5000 by default). |
 | `skip(name, reason)` | Reports something that was not checked. |
@@ -100,6 +101,11 @@ export default async ({ check, defer, until, skip, note }) => {
 - Register each `defer` right after creating what it removes.
 - A `console.error`, an uncaught error or an unhandled rejection fails the suite,
   unless it matches `development.test.allowedErrors`.
+- A failure is reported with its section, the open windows and their active tabs, as they
+  were when it happened. In nested sections the innermost counts, and `teardown` stands
+  for the `defer` tasks. Run sections one after another, not in parallel.
+- An error that leaves the suite outside a section is recorded after the suite's own
+  `finally` blocks. Use a section, or `defer`, to keep the windows it closes in the report.
 - Afterwards the runner compares the ids of world documents, scene tokens (or only
   the configured `collections`) and open windows, and the values of the configured settings, with those before. It reports differences and
   never repairs them. Edits to existing documents are not detected.
