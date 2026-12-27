@@ -117,6 +117,11 @@ export async function testSession(config, root, file, args) {
       throw new Error(notRunning(state, file));
     }
     if (state.ready !== true) throw new Error('start-dev is not ready. See start-dev status.');
+    // runSuite also refuses a tab that is in another world than the session's.
+    const allowedWorlds = config.test.allowedWorlds ?? null;
+    if (allowedWorlds && !allowedWorlds.includes(state.world)) {
+      throw new Error(`The session's world ${state.world} is not in development.test.allowedWorlds: ${allowedWorlds.join(', ')}.`);
+    }
     const sources = new Map(await Promise.all(names.map(async name =>
       [name, await bundleSuite(config.test.esbuild, root, config.test.suites[name])])));
     for (const entry of report.suites) {

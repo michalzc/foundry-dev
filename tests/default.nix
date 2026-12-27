@@ -88,19 +88,16 @@ let
     worldTitle = "Example";
     worldSystem = "example-system";
   };
-  accepts =
+  configured =
     development:
-    (builtins.tryEval (
-      builtins.deepSeq
-        (mkFoundryEnvironment {
-          inherit system development;
-          foundry = {
-            version = "14.999";
-            sha256 = pkgs.lib.fakeHash;
-          };
-        }).devLauncher.config
-        true
-    )).success;
+    (mkFoundryEnvironment {
+      inherit system development;
+      foundry = {
+        version = "14.999";
+        sha256 = pkgs.lib.fakeHash;
+      };
+    }).devLauncher.config;
+  accepts = development: (builtins.tryEval (builtins.deepSeq (configured development) true)).success;
   check =
     version: layout:
     let
@@ -287,6 +284,7 @@ sessionChecks
           role = "player";
           collections = [ "Actor" ];
           allowedErrors = [ "WebGL" ];
+          allowedWorlds = [ "example-dev" ];
           timeout = 1000;
         };
       }
@@ -321,6 +319,36 @@ sessionChecks
           };
         }
       ));
+    assert (configured (validConfig // { test.suites.smoke = "a.mjs"; })).test.allowedWorlds == null;
+    assert
+      (configured (
+        validConfig
+        // {
+          test = {
+            suites.smoke = "a.mjs";
+            allowedWorlds = [ "example-dev" ];
+          };
+        }
+      )).test.allowedWorlds == [ "example-dev" ];
+    assert builtins.all
+      (
+        allowedWorlds:
+        !(accepts (
+          validConfig
+          // {
+            test = {
+              suites.smoke = "a.mjs";
+              inherit allowedWorlds;
+            };
+          }
+        ))
+      )
+      [
+        [ ]
+        "example-dev"
+        [ "Not a slug" ]
+        [ null ]
+      ];
     assert !(accepts (validConfig // { test.suites = { }; }));
     assert !(accepts (validConfig // { test.suites."Not a slug" = "a.mjs"; }));
     assert !(accepts (validConfig // { test.suites.smoke = ""; }));
