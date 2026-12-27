@@ -1,20 +1,35 @@
 ---
 id: FD-4
 title: Distinguish unavailable pack diagnostics from idle packs
-status: To Do
-assignee: []
+status: Done
+assignee:
+  - '@claude'
 created_date: '2026-12-27T00:13:16Z'
-updated_date: '2026-12-27T00:20:33Z'
+updated_date: '2026-12-27T17:11:28Z'
 field_updated_at:
-  content: '2026-12-27T00:20:33.391Z'
+  status: '2026-12-27T17:11:28.954Z'
+  assignee: '2026-12-27T17:04:22.284Z'
+  content: '2026-12-27T17:11:28.954Z'
 labels:
   - ready-for-agent
 milestone: m-0
 dependencies: []
+modified_files:
+  - tools/packs-in-use.mjs
+  - tools/packs-in-use.test.mjs
+  - tests/default.nix
+  - README.md
 ordinal: 4000
 workflow_history:
   - at: '2026-12-27T00:13:17Z'
     status: To Do
+  - at: '2026-12-27T17:04:22Z'
+    from: To Do
+    status: In Progress
+  - at: '2026-12-27T17:11:28Z'
+    from: In Progress
+    status: Done
+    checked: {ac: [1, 2]}
 ---
 
 ## Description
@@ -29,6 +44,27 @@ Workspace .::doc-1 (December 2026 tooling review)
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Tests distinguish held packs by name, idle packs, missing directory and unavailable process inspection.
-- [ ] #2 Legacy invocation retains messages and exit behavior. Document how callers distinguish a missing executable and the race after inspection.
+- [x] #1 Tests distinguish held packs by name, idle packs, missing directory and unavailable process inspection.
+- [x] #2 Legacy invocation retains messages and exit behavior. Document how callers distinguish a missing executable and the race after inspection.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Add --json <packs-directory> to tools/packs-in-use.mjs, test-first through the CLI: in-use, idle, missing, unavailable.
+2. Make the JSON scan strict: a failure that could hide an open pack becomes unavailable. Keep the legacy scan lenient.
+3. Pin legacy messages and exit codes in tests; cover the wrapper in tests/default.nix.
+4. Document results, missing executable and the race in README.md.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+JSON statuses: idle and missing (exit 0), in-use (1), unavailable (3). Wrong usage exits 2 without JSON. The JSON scan throws on any failure that could hide an open pack and reads /proc/locks, so it also sees packs locked by processes of other users. The plain check keeps its lenient scan, usage and help text.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+foundry-packs-in-use --json <packs-directory> prints one object that tells held packs, idle packs, a missing directory and an unavailable check apart. Tests pin the plain messages and exit codes. README.md tells callers how to handle a missing or older executable and a world opened after the check. Verified after merging the integration branch: 74 Node tests and nix flake check pass, other platforms evaluate. Limit: a Foundry on another machine or in an isolated container sharing the directory is not seen.
+<!-- SECTION:FINAL_SUMMARY:END -->
