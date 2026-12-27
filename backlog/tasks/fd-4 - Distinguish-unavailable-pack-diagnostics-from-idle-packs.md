@@ -5,11 +5,11 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-27T00:13:16Z'
-updated_date: '2026-12-27T17:11:28Z'
+updated_date: '2026-12-27T17:28:30Z'
 field_updated_at:
   status: '2026-12-27T17:11:28.954Z'
   assignee: '2026-12-27T17:04:22.284Z'
-  content: '2026-12-27T17:11:28.954Z'
+  content: '2026-12-27T17:28:30.881Z'
 labels:
   - ready-for-agent
 milestone: m-0
@@ -61,10 +61,16 @@ Workspace .::doc-1 (December 2026 tooling review)
 
 <!-- SECTION:NOTES:BEGIN -->
 JSON statuses: idle and missing (exit 0), in-use (1), unavailable (3). Wrong usage exits 2 without JSON. The JSON scan throws on any failure that could hide an open pack and reads /proc/locks, so it also sees packs locked by processes of other users. The plain check keeps its lenient scan, usage and help text.
+
+Review fixes, all for --json only:
+- Packs are found at any depth, following links, and named by their path below the argument (the argument itself is '.'). A linked pack has its entry's name, not its target's.
+- Outside the host's PID namespace the status is unavailable. The host's is recognised by its fixed inode, PROC_PID_INIT_INO in Linux's include/linux/proc_ns.h. The Nix checks expect unavailable in the build sandbox.
+- A pack whose LOCK was deleted while open is in-use.
+- --help describes --json; the plain check's other output is unchanged.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-foundry-packs-in-use --json <packs-directory> prints one object that tells held packs, idle packs, a missing directory and an unavailable check apart. Tests pin the plain messages and exit codes. README.md tells callers how to handle a missing or older executable and a world opened after the check. Verified after merging the integration branch: 74 Node tests and nix flake check pass, other platforms evaluate. Limit: a Foundry on another machine or in an isolated container sharing the directory is not seen.
+foundry-packs-in-use --json <packs-directory> prints one object that tells held packs, idle packs, a missing directory and an unavailable check apart. It finds packs at any depth and packs deleted while open, and reports unavailable from inside a container or sandbox with its own PID namespace. Tests pin the plain messages and exit codes. README.md tells callers how to handle a missing or older executable and a world opened after the check. Verified with the Node tests and nix flake check. Limits: a Foundry on another machine or in a virtual machine sharing the directory is not seen, one in a container may be missed, and so is a deleted pack held by another user's process.
 <!-- SECTION:FINAL_SUMMARY:END -->

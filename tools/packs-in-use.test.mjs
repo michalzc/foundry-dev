@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readlink, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { main, packsInUse } from './packs-in-use.mjs';
 
+const HOST_PIDS = 'pid:[4026531836]';
+// Not in a build sandbox, which has its own PID namespace.
+const seesHost = await readlink('/proc/self/ns/pid').catch(() => null) === HOST_PIDS;
 const script = fileURLToPath(new URL('./packs-in-use.mjs', import.meta.url));
 
 async function packs(t) {
@@ -40,7 +43,7 @@ test('names only the packs another process holds open', { skip: process.platform
   // Leftover LOCK files alone do not count.
   assert.deepEqual(await packsInUse(root), []);
   assert.deepEqual(await run(root), { code: 0, stdout: '', stderr: '' });
-  assert.deepEqual(await inspect(root), { code: 0, status: 'idle', packs: [] });
+  if (seesHost) assert.deepEqual(await inspect(root), { code: 0, status: 'idle', packs: [] });
   const holder = spawn(process.execPath, ['-e', 'require("fs").openSync(process.argv[1]); console.log("open"); setInterval(() => {}, 1000)', join(root, 'weapons', 'LOCK')]);
   t.after(() => holder.kill('SIGKILL'));
   await new Promise(resolve => holder.stdout.once('data', resolve));
@@ -51,7 +54,8 @@ test('names only the packs another process holds open', { skip: process.platform
     stdout: '',
     stderr: `Foundry has weapons open in ${root}. Return the world to Setup, or run start-dev restart-world.\n`,
   });
-  assert.deepEqual(await inspect(root), { code: 1, status: 'in-use', packs: ['weapons'] });
+  if (seesHost) assert.deepEqual(await inspect(root), { code: 1, status: 'in-use', packs: ['weapons'] });
+  else assert.equal((await inspect(root)).status, 'unavailable');
   const closed = new Promise(resolve => holder.once('exit', resolve));
   holder.kill('SIGKILL');
   await closed;
@@ -88,14 +92,25 @@ test('--json tells a missing directory from one it cannot check', async t => {
   }
 });
 
-// A /proc with one process, 42, and the given table of file locks.
-async function fakeProc(t, locks = '') {
+test('--help describes both forms', async () => {
+  const { code, stdout, stderr } = await run('--help');
+  assert.deepEqual({ code, stderr }, { code: 0, stderr: '' });
+  assert.match(stdout, /^Usage: foundry-packs-in-use \[--json\] <packs-directory>\n/);
+  assert.match(stdout, /unavailable/);
+});
+
+// A /proc of the host with one process, 42, that has `open` files, and the given
+// table of file locks.
+async function fakeProc(t, locks = '', open = []) {
   const proc = await mkdtemp(join(tmpdir(), 'proc '));
   t.after(() => rm(proc, { recursive: true, force: true }));
   for (const pid of ['self', '42']) {
     await mkdir(join(proc, pid, 'fd'), { recursive: true });
     await symlink('/dev/null', join(proc, pid, 'fd', '0'));
   }
+  for (const [index, target] of open.entries()) await symlink(target, join(proc, '42', 'fd', String(index + 1)));
+  await mkdir(join(proc, 'self', 'ns'));
+  await symlink(HOST_PIDS, join(proc, 'self', 'ns', 'pid'));
   await writeFile(join(proc, 'locks'), locks);
   return proc;
 }
@@ -142,4 +157,55 @@ test("--json sees a pack locked by another user's process", async t => {
   assert.deepEqual(await inspectWith(t, root, proc), { code: 1, status: 'in-use', packs: ['weapons'] });
   await rm(join(proc, 'locks'));
   await assertUnavailable(t, root, proc);
+});
+
+async function assertInUse(t, directory, open, names) {
+  const proc = await fakeProc(t, '', open);
+  assert.deepEqual(await inspectWith(t, directory, proc), { code: 1, status: 'in-use', packs: names }, directory);
+}
+
+test('--json finds packs at any depth, and names them by their path', async t => {
+  const root = await realpath(await packs(t));
+  const nested = join(root, 'not-a-pack', 'weapons');
+  await mkdir(nested);
+  await writeFile(join(nested, 'LOCK'), '');
+  await symlink(root, join(nested, 'loop'));
+  const open = [join(root, 'weapons', 'LOCK'), join(nested, 'LOCK')];
+  await assertInUse(t, root, open.slice(1), ['not-a-pack/weapons']);
+  await assertInUse(t, root, open, ['not-a-pack/weapons', 'weapons']);
+  await rm(join(nested, 'loop'));
+  await assertInUse(t, nested, open, ['.']);
+  assert.equal((await inspectWith(t, join(root, 'spells'), await fakeProc(t, '', open))).status, 'idle');
+});
+
+test('--json cannot tell from inside a PID namespace', async t => {
+  const root = await packs(t);
+  const proc = await fakeProc(t);
+  await rm(join(proc, 'self', 'ns', 'pid'));
+  await assertUnavailable(t, root, proc);
+  await symlink('pid:[4026532000]', join(proc, 'self', 'ns', 'pid'));
+  await assertUnavailable(t, root, proc);
+  assert.equal((await inspectWith(t, join(root, 'missing'), proc)).status, 'missing');
+});
+
+test('--json sees a pack whose files were deleted while it was open', async t => {
+  const root = await realpath(await packs(t));
+  const elsewhere = await realpath(await packs(t));
+  await symlink(join(elsewhere, 'spells'), join(root, 'linked'));
+  const deleted = (...path) => `${join(...path, 'LOCK')} (deleted)`;
+  // The LOCK alone, the whole pack, and a pack behind a link.
+  await rm(join(root, 'weapons', 'LOCK'));
+  await assertInUse(t, root, [deleted(root, 'weapons'), deleted(root, 'gone'), deleted(elsewhere, 'spells')], ['gone', 'linked', 'weapons']);
+  await rm(join(elsewhere, 'spells'), { recursive: true });
+  await assertInUse(t, root, [deleted(elsewhere, 'spells')], ['linked']);
+  assert.equal((await inspectWith(t, root, await fakeProc(t, '', [deleted(elsewhere, 'weapons'), deleted(`${root}-other`, 'weapons')]))).status, 'idle');
+});
+
+test('--json names a linked pack by its entry, not by its target', async t => {
+  const root = await realpath(await packs(t));
+  const elsewhere = await realpath(await packs(t));
+  await symlink(join(elsewhere, 'weapons'), join(root, 'armour'));
+  await symlink('spells', join(root, 'magic'));
+  await assertInUse(t, root, [join(elsewhere, 'weapons', 'LOCK')], ['armour']);
+  await assertInUse(t, root, [join(root, 'spells', 'LOCK')], ['magic', 'spells']);
 });
