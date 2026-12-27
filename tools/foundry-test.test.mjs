@@ -184,7 +184,7 @@ test('suites cannot overlap, and a failed comparison is unconfirmed', async () =
 
 test('arguments select suites and limits', () => {
   const settings = { suites: { smoke: 'a', rolls: 'b' }, default: ['smoke'], timeout: 1000 };
-  assert.deepEqual(testArguments([], settings), { names: ['smoke'], timeout: 1000, verbose: false, json: false });
+  assert.deepEqual(testArguments([], settings), { names: ['smoke'], timeout: 1000, verbose: false, json: false, failFast: false });
   assert.deepEqual(testArguments(['--suite=rolls', '--suite', 'smoke', '--suite=rolls', '--timeout=5'], settings).names, ['rolls', 'smoke']);
   for (const [args, error] of [[['--suite=toString'], /Unknown suite/], [['--timeout=0'], /--timeout/], [['--timeout=x'], /--timeout/], [['--other'], /Usage/], [['smoke'], /Usage/]]) {
     assert.throws(() => testArguments(args, settings), error);
@@ -287,6 +287,26 @@ test('failures are named in text and JSON, and later suites still run', bundling
   assert.equal(JSON.parse(json.stdout).suites[0].status, 'failed');
 });
 
+test('--fail-fast leaves the suites after an assertion, audit or teardown failure not run', bundling, async t => {
+  for (const [failing, reason] of [
+    ['({ check }) => { check("total", false); }', ({ checks }) => checks.some(({ ok }) => !ok)],
+    ['({ check }) => { check("ok", true); page.game.actors.set(`leak${page.game.actors.size}`, {}); }', ({ cleanup }) => cleanup.includes('added Actor: leak1')],
+    ['({ check, defer }) => { check("ok", true); defer(() => { throw new Error("delete failed"); }); }',
+      ({ cleanup }) => /^teardown failed: .*delete failed/.test(cleanup[0])],
+  ]) {
+    const { run, received } = await project(t, { suites: { first: passing, failing: `export default ${failing};`, last: passing } });
+    const stopped = await run('--json', '--fail-fast');
+    assert.equal(stopped.code, 1);
+    const { suites } = JSON.parse(stopped.stdout);
+    assert.deepEqual(suites.map(({ status }) => status), ['passed', 'failed', 'not-run']);
+    assert.ok(reason(suites[1]), stopped.stdout);
+    assert.equal(received.length, 2);
+    const full = await run('--json');
+    assert.equal(full.code, 1);
+    assert.deepEqual(JSON.parse(full.stdout).suites.map(({ status }) => status), ['passed', 'failed', 'passed']);
+  }
+});
+
 test('problems before a suite is sent say that nothing ran', bundling, async t => {
   const { run, save, received, config } = await project(t, { suites: { passing, broken: 'import "./missing.mjs"; export default () => {};' } });
   const refused = async (code, reason, ...args) => {
@@ -338,6 +358,17 @@ test('a lost connection or a timeout leaves cleanup unconfirmed and stops the ru
     assert.match(report.suites[0].error, reason);
     assert.match(report.suites[0].error, /Cleanup unconfirmed/);
   }
+});
+
+test('a failed comparison stops the run without --fail-fast', bundling, async t => {
+  const { run } = await project(t, { suites: {
+    first: 'export default ({ check }) => { check("ok", true); page.game.collections = null; };', second: passing,
+  } });
+  const { code, stdout } = await run('--json');
+  assert.equal(code, 1);
+  const { suites } = JSON.parse(stdout);
+  assert.deepEqual(suites.map(({ status }) => status), ['failed', 'not-run']);
+  assert.match(suites[0].error, /Cleanup unconfirmed/);
 });
 
 test('an interrupt during a suite leaves cleanup unconfirmed', bundling, async t => {

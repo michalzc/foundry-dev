@@ -441,6 +441,7 @@ development.test = {
 start-dev test
 start-dev test --suite=smoke --suite=rolls --verbose
 start-dev test --timeout=60000 --json > report.json
+start-dev test --fail-fast    # stop after the first failed suite
 ```
 
 [Write a suite](docs/live-verification.md#write-a-suite) describes the module format.
@@ -461,6 +462,11 @@ Suites run in the world the session uses, including one chosen with `FOUNDRY_WOR
 | 1 | A check, a suite or its cleanup failed, or a suite could not run |
 | 2 | No session runs |
 
+A failed suite doesn't stop the later ones, unless its cleanup is unconfirmed. With
+`--fail-fast`, any failed check, error, comparison or teardown does, so no later suite
+writes to the world. The failed suite itself is not cut short:
+its teardown still runs.
+
 "No suite was run" means that nothing reached the world. "Cleanup unconfirmed" means the
 suite timed out, was interrupted or lost its connection, and may still be running, or
 that the comparison itself failed. The remaining suites are not started. Inspect the world before trying again.
@@ -469,6 +475,7 @@ that the comparison itself failed. The remaining suites are not started. Inspect
 `status` (`passed`, `failed` or `not-run`). A suite that returned a result also has
 `checks`, `errors`, `cleanup`, `skipped` and `notes`. If the run stopped early, the reason
 is in an `error`: on the suite if its cleanup is unconfirmed, otherwise at the top level.
+`--fail-fast` adds no `error`: the last suite that ran is `failed`, the later ones `not-run`.
 
 ### Building packs while a world is open
 

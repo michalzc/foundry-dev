@@ -103,6 +103,8 @@ export default async ({ check, defer, until, skip, note }) => {
 - Afterwards the runner compares the ids of world documents, scene tokens (or only
   the configured `collections`) and open windows, and the values of the configured settings, with those before. It reports differences and
   never repairs them. Edits to existing documents are not detected.
+- A failed suite doesn't stop the later ones. Pass `--fail-fast` to stop after it, e.g. to
+  inspect what it left over before anything else writes to the world.
 - Suites run in the joined tab. Keep it idle, and other users offline: what they
   create meanwhile is reported as left over.
 - After "Cleanup unconfirmed", the suite may still be running. Look for its documents,
