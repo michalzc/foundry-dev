@@ -1,7 +1,7 @@
 {
   description = "Reusable Foundry VTT system and module development environments";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs.nixpkgs.url = "https://channels.nixos.org/nixpkgs-unstable/nixexprs.tar.zst";
 
   outputs =
     { self, nixpkgs, ... }:
