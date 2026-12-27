@@ -801,7 +801,7 @@ export async function enableBrowserModule(debugPort, base, config, waitFor, join
   }, 600000);
 }
 
-export const TEST_USAGE = 'start-dev test [--suite=<name>]... [--timeout=<ms>] [--verbose | --json]';
+export const TEST_USAGE = 'start-dev test [--suite=<name>]... [--timeout=<ms>] [--fail-fast] [--verbose | --json]';
 const HEADLESS_SWITCHES = ['--headless=new', '--window-size=1400,900'];
 
 export async function main(config, args = process.argv.slice(3)) {
