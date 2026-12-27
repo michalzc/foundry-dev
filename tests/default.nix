@@ -88,19 +88,16 @@ let
     worldTitle = "Example";
     worldSystem = "example-system";
   };
-  accepts =
+  configured =
     development:
-    (builtins.tryEval (
-      builtins.deepSeq
-        (mkFoundryEnvironment {
-          inherit system development;
-          foundry = {
-            version = "14.999";
-            sha256 = pkgs.lib.fakeHash;
-          };
-        }).devLauncher.config
-        true
-    )).success;
+    (mkFoundryEnvironment {
+      inherit system development;
+      foundry = {
+        version = "14.999";
+        sha256 = pkgs.lib.fakeHash;
+      };
+    }).devLauncher.config;
+  accepts = development: (builtins.tryEval (builtins.deepSeq (configured development) true)).success;
   check =
     version: layout:
     let
@@ -169,6 +166,13 @@ let
         if [[ -d /proc/self/fd ]]; then
           if foundry-packs-in-use "packs dir" 2> log; then exit 1; fi
           grep 'Foundry has weapons open' log
+          if foundry-packs-in-use --json "packs dir" > result.json; then exit 1; fi
+          # The build sandbox has its own PID namespace, which hides other processes.
+          if [[ "$(readlink /proc/self/ns/pid)" = 'pid:[4026531836]' ]]; then
+            test "$(cat result.json)" = '{"status":"in-use","packs":["weapons"]}'
+          else
+            grep '"status":"unavailable"' result.json
+          fi
         fi
         exec 9>&-
         foundry-packs-in-use "packs dir"
@@ -287,6 +291,7 @@ sessionChecks
           role = "player";
           collections = [ "Actor" ];
           allowedErrors = [ "WebGL" ];
+          allowedWorlds = [ "example-dev" ];
           timeout = 1000;
         };
       }
@@ -321,6 +326,36 @@ sessionChecks
           };
         }
       ));
+    assert (configured (validConfig // { test.suites.smoke = "a.mjs"; })).test.allowedWorlds == null;
+    assert
+      (configured (
+        validConfig
+        // {
+          test = {
+            suites.smoke = "a.mjs";
+            allowedWorlds = [ "example-dev" ];
+          };
+        }
+      )).test.allowedWorlds == [ "example-dev" ];
+    assert builtins.all
+      (
+        allowedWorlds:
+        !(accepts (
+          validConfig
+          // {
+            test = {
+              suites.smoke = "a.mjs";
+              inherit allowedWorlds;
+            };
+          }
+        ))
+      )
+      [
+        [ ]
+        "example-dev"
+        [ "Not a slug" ]
+        [ null ]
+      ];
     assert !(accepts (validConfig // { test.suites = { }; }));
     assert !(accepts (validConfig // { test.suites."Not a slug" = "a.mjs"; }));
     assert !(accepts (validConfig // { test.suites.smoke = ""; }));

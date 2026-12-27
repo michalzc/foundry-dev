@@ -11,7 +11,7 @@ export function testArguments(args, settings) {
   try {
     ({ values } = parseArgs({ args, options: {
       suite: { type: 'string', multiple: true }, timeout: { type: 'string' },
-      verbose: { type: 'boolean' }, json: { type: 'boolean' },
+      verbose: { type: 'boolean' }, json: { type: 'boolean' }, 'fail-fast': { type: 'boolean' },
     } }));
   } catch (error) { throw new Error(`${error.message}\nUsage: ${TEST_USAGE}`, { cause: error }); }
   const names = [...new Set(values.suite ?? settings.default)];
@@ -24,7 +24,7 @@ export function testArguments(args, settings) {
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > 3600000) {
     throw new Error('--timeout must be 1 to 3600000 milliseconds.');
   }
-  return { names, timeout, verbose: values.verbose === true, json: values.json === true };
+  return { names, timeout, verbose: values.verbose === true, json: values.json === true, failFast: values['fail-fast'] === true };
 }
 
 // Bundles a suite and its imports in memory, as the body of a function that
@@ -80,16 +80,29 @@ async function evaluateSuite(state, source, options, signal) {
   }
 }
 
+function contextLine({ section, applications }) {
+  const open = applications.map(({ name, tabs }) => {
+    const active = Object.entries(tabs).map(([group, tab]) => `${group}=${tab}`).join(', ');
+    return active ? `${name} (${active})` : name;
+  });
+  return `    ${[section !== null && `section: ${section}`, open.length && `open: ${open.join(', ')}`].filter(Boolean).join('; ')}`;
+}
+
 function printSuite(entry, verbose) {
-  const { suite, status, checks = [], errors = [], cleanup = [], skipped = {}, notes = {}, error } = entry;
+  const { suite, status, checks = [], errors = [], errorContexts = [], cleanup = [], cleanupContexts = [], skipped = {}, notes = {}, error } = entry;
   const print = status === 'passed' ? console.log : console.error;
   print(`${status.toUpperCase()} ${suite}: ${checks.filter(check => check.ok).length} of ${checks.length} checks passed`);
-  for (const { name, ok, detail } of checks) {
+  for (const { name, ok, detail, context } of checks) {
     if (!ok) print(`  failed: ${name}${detail === undefined ? '' : `: ${detail}`}`);
     else if (verbose) print(`  passed: ${name}`);
+    if (context) print(contextLine(context));
   }
-  for (const text of errors) print(`  error: ${text}`);
-  for (const text of cleanup) print(`  cleanup: ${text}`);
+  for (const [label, texts, contexts] of [['error', errors, errorContexts], ['cleanup', cleanup, cleanupContexts]]) {
+    for (const [index, text] of texts.entries()) {
+      print(`  ${label}: ${text}`);
+      if (contexts[index]) print(contextLine(contexts[index]));
+    }
+  }
   for (const [name, reason] of Object.entries(skipped)) print(`  skipped: ${name}: ${reason}`);
   if (error) print(`  ${error}`);
   if (verbose && Object.keys(notes).length) print(`  notes: ${JSON.stringify(notes, null, 2)}`);
@@ -107,7 +120,7 @@ export async function testSession(config, root, file, args) {
   let code = 0;
   try {
     if (!config.test) throw new Error('No suites are configured. Set development.test in flake.nix.');
-    const { names, timeout, verbose } = testArguments(args, config.test);
+    const { names, timeout, verbose, failFast } = testArguments(args, config.test);
     report.suites = names.map(suite => ({ suite, status: 'not-run' }));
     const { role, collections, settings } = config.test;
     const allowedErrors = checkPatterns(config.test.allowedErrors ?? []);
@@ -117,6 +130,11 @@ export async function testSession(config, root, file, args) {
       throw new Error(notRunning(state, file));
     }
     if (state.ready !== true) throw new Error('start-dev is not ready. See start-dev status.');
+    // runSuite also refuses a tab that is in another world than the session's.
+    const allowedWorlds = config.test.allowedWorlds ?? null;
+    if (allowedWorlds && !allowedWorlds.includes(state.world)) {
+      throw new Error(`The session's world ${state.world} is not in development.test.allowedWorlds: ${allowedWorlds.join(', ')}.`);
+    }
     const sources = new Map(await Promise.all(names.map(async name =>
       [name, await bundleSuite(config.test.esbuild, root, config.test.suites[name])])));
     for (const entry of report.suites) {
@@ -137,13 +155,14 @@ export async function testSession(config, root, file, args) {
         Object.assign(entry, details);
         if (!details.checks.length && !Object.keys(details.skipped).length && !details.errors.length) {
           entry.errors.push('The suite recorded no checks.');
+          entry.errorContexts.push(null);
         }
         entry.status = entry.errors.length || entry.cleanup.length || entry.checks.some(check => !check.ok) ? 'failed' : 'passed';
         if (!confirmed) entry.error = 'Cleanup unconfirmed. Inspect the world before running it again.';
       }
       if (entry.status === 'failed') code = 1;
       if (!json) printSuite(entry, verbose);
-      if (entry.error) break;
+      if (entry.error || (failFast && entry.status === 'failed')) break;
     }
   } catch (error) {
     code ||= 1;

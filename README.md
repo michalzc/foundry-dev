@@ -435,12 +435,14 @@ development.test = {
 | `role` | `"gm"` | Who must be joined: `"gm"`, or `"player"` for anyone else (e.g. `start-dev --join=Player`) |
 | `collections` | `null` | Document names whose ids are compared, e.g. `[ "Actor" "Token" ]`; `null` compares all but `Setting` and `FogExploration` |
 | `allowedErrors` | `[ ]` | Regular expressions for console and uncaught errors that don't fail a suite; `[ "." ]` allows all |
+| `allowedWorlds` | `null` | World ids suites may run in, e.g. `[ "example-dev" ]`, as a nonempty list; `null` allows any world |
 | `timeout` | `180000` | Limit per suite, 1–3600000 milliseconds |
 
 ```sh
 start-dev test
 start-dev test --suite=smoke --suite=rolls --verbose
 start-dev test --timeout=60000 --json > report.json
+start-dev test --fail-fast    # stop after the first failed suite
 ```
 
 [Write a suite](docs/live-verification.md#write-a-suite) describes the module format.
@@ -454,12 +456,20 @@ waiting up to three seconds for them to close), and the values of `settings`. It
 reports what is left over, missing or changed. Changes to other settings go unnoticed.
 
 Suites run in the world the session uses, including one chosen with `FOUNDRY_WORLD`.
+To keep suites that write out of other worlds, list the eligible ones in `allowedWorlds`:
+in any other world `start-dev test` exits 1 before it loads a suite.
+`development.worldId` is not included by itself: list it if suites run there.
 
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Every suite passed; skipped checks are listed |
 | 1 | A check, a suite or its cleanup failed, or a suite could not run |
 | 2 | No session runs |
+
+A failed suite doesn't stop the later ones, unless its cleanup is unconfirmed. With
+`--fail-fast`, any failed check, error, comparison or teardown does, so no later suite
+writes to the world. The failed suite itself is not cut short:
+its teardown still runs.
 
 "No suite was run" means that nothing reached the world. "Cleanup unconfirmed" means the
 suite timed out, was interrupted or lost its connection, and may still be running, or
@@ -469,6 +479,21 @@ that the comparison itself failed. The remaining suites are not started. Inspect
 `status` (`passed`, `failed` or `not-run`). A suite that returned a result also has
 `checks`, `errors`, `cleanup`, `skipped` and `notes`. If the run stopped early, the reason
 is in an `error`: on the suite if its cleanup is unconfirmed, otherwise at the top level.
+`--fail-fast` adds no `error`: the last suite that ran is `failed`, the later ones `not-run`.
+
+Failures say where they happened, in text on the line below them. In JSON, a failed check
+has a `context`, and `errorContexts` and `cleanupContexts` have one entry for each of the
+`errors` and `cleanup` lines, in the same order:
+
+```json
+{ "section": "rolls", "applications": [{ "id": "sheet-1", "name": "CharacterSheet", "tabs": { "primary": "skills" } }] }
+```
+
+`section` is `null` outside a [section](docs/live-verification.md#write-a-suite), and
+`applications` leaves out Foundry's permanent interface, such as the sidebar, and legacy
+ApplicationV1 windows, which are not listed. Without a section or an open window, a check has no
+`context`, and the entry in `errorContexts` is `null`. In `cleanupContexts` only a failed
+teardown task has a context; what is left over, missing or changed has `null`.
 
 ### Building packs while a world is open
 
@@ -484,6 +509,41 @@ directory open, 0 if none does or the directory does not exist, and 2 for wrong 
 is on PATH in the dev shell, with or without `development`, and in the commands
 `start-dev` runs; elsewhere, such as in CI, it is not. It reads `/proc`, so on macOS it
 only warns and exits 0. It cannot see processes of other users. It is a check, not a lock: a world opened later is not noticed.
+
+A script that deletes packs should use `foundry-packs-in-use --json build/packs`. It prints one
+object to stdout, and never reports a check it could not make as idle:
+
+| `status` | Exit code | Meaning | Other fields |
+| --- | --- | --- | --- |
+| `idle` | 0 | No pack is open | `packs`: `[]` |
+| `missing` | 0 | The packs directory does not exist | `packs`: `[]` |
+| `in-use` | 1 | A process has packs open | `packs`: their paths in the directory, sorted |
+| `unavailable` | 3 | The check could not be made, for example without `/proc` or in a sandbox | `reason`: text for people |
+
+Wrong usage exits 2 and prints no object. Unlike the plain check, `--json` also sees:
+
+- packs at any depth, following links, so the argument may be a single pack or a parent of the
+  packs directory. A pack is named by its path below the argument, such as `weapons` or
+  `sub/weapons`, with a link's own name rather than its target's. The argument itself is `.`.
+- packs that processes of other users have locked.
+- packs whose `LOCK` was deleted while one of your processes had them open. For another
+  user's process, a deleted one goes unnoticed.
+
+In a container or sandbox with its own PID namespace, such as a Nix build or some coding
+agents' sandboxes, the host's processes are invisible, so the status is `unavailable`: run the
+check on the host. From the host, it does not see a Foundry on another machine or in a virtual
+machine that shares the directory, and may miss one in a container.
+
+Delete only on `idle` or `missing`. Treat everything else as not checked, including output
+that is not such an object:
+
+- **The command is missing**, as in CI: a shell exits with 127, and Node's `spawn` or
+  `spawnSync` reports an `ENOENT` error instead of an exit code. An older foundry-dev without
+  `--json` exits 2 and prints nothing to stdout. Decide in the script whether to stop or to
+  fall back to a check of its own.
+- **A world opens after the check.** The result describes the moment of the check and holds no
+  lock. Check immediately before deleting, after any slow build step, check all packs before
+  deleting the first, and don't launch a world until the script is done.
 
 ## Development workflow
 

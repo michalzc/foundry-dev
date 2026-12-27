@@ -42,6 +42,7 @@ export async function runSuite(options, page, load) {
     }
 
     const errors = [];
+    const errorContexts = [];
     const checks = [];
     const skipped = {};
     const notes = {};
@@ -51,14 +52,56 @@ export async function runSuite(options, page, load) {
     catch (error) { return { refused: `Cannot record the world's state: ${error.message}` }; }
     const opened = new Set(windows.keys());
 
+    let activeSection = null;
+    // What a thrown error interrupted: the suite may close its windows before the error gets here.
+    // A primitive has no identity, so it is remembered only until the suite goes on: an
+    // equal one thrown later is another failure.
+    const thrownContexts = new WeakMap();
+    let thrownPrimitive = null;
+    const isObject = value => Object(value) === value;
+    const contextOf = error => {
+      if (isObject(error)) return thrownContexts.get(error);
+      return thrownPrimitive && Object.is(thrownPrimitive.value, error) ? thrownPrimitive.context : undefined;
+    };
+    const remember = (error, context) => {
+      if (isObject(error)) thrownContexts.set(error, context);
+      else thrownPrimitive = { value: error, context };
+    };
+    const forgetPrimitive = () => { thrownPrimitive = null; };
+
+    // Foundry may mount the sidebar's own token directory late. A popped-out or
+    // detached one is a window like any other.
+    const isSidebarDirectory = (id, app) => {
+      const sidebar = page.ui?.placeables;
+      return Boolean(id === 'tokens-tab' && sidebar?.element && app.options?.directory === sidebar
+        && app.element?.parentElement === sidebar.element);
+    };
+    function failureContext(section = activeSection) {
+      const applications = [];
+      for (const [id, app] of windows) {
+        try {
+          // Without the interface that is always there, such as the sidebar.
+          if ((opened.has(id) && !app.hasFrame) || isSidebarDirectory(id, app)) continue;
+          const tabs = Object.entries(app.tabGroups ?? {}).filter(([, tab]) => tab && typeof tab === 'string');
+          applications.push({ id: String(id), name: app.constructor.name, tabs: Object.fromEntries(tabs) });
+        } catch { /* An unreadable window must not replace the failure. */ }
+      }
+      return section === null && !applications.length ? null : { section, applications };
+    }
+    const fail = (error, context = contextOf(error)) => {
+      errors.push(text(error));
+      errorContexts.push(context ?? failureContext());
+    };
+
     const originalError = console.error;
     const allowed = allowedErrors.map(pattern => new RegExp(pattern));
-    const record = error => {
+    const record = (error, context) => {
       const message = text(error);
-      if (!allowed.some(pattern => pattern.test(message))) errors.push(message);
+      if (!allowed.some(pattern => pattern.test(message))) fail(error, context);
     };
     console.error = (...args) => {
-      record(args.map(value => value instanceof Error || value?.stack ? text(value) : String(value)).join(' '));
+      record(args.map(value => value instanceof Error || value?.stack ? text(value) : String(value)).join(' '),
+        args.map(contextOf).find(Boolean));
       originalError.apply(console, args);
     };
     const onError = event => record(event.error ?? event.message);
@@ -68,54 +111,78 @@ export async function runSuite(options, page, load) {
 
     const context = {
       check(name, ok, detail) {
-        checks.push({ name: String(name), ok: Boolean(ok), ...(!ok && detail !== undefined ? { detail: typeof detail === 'string' ? detail : JSON.stringify(detail) ?? String(detail) } : {}) });
+        forgetPrimitive();
+        const failure = ok ? null : failureContext();
+        checks.push({ name: String(name), ok: Boolean(ok), ...(!ok && detail !== undefined ? { detail: typeof detail === 'string' ? detail : JSON.stringify(detail) ?? String(detail) } : {}), ...(failure && { context: failure }) });
         return Boolean(ok);
+      },
+      async section(name, run) {
+        forgetPrimitive();
+        const previous = activeSection;
+        const current = activeSection = String(name);
+        try { return await run(); }
+        catch (error) {
+          if (contextOf(error) === undefined) remember(error, failureContext(current));
+          throw error;
+        } finally {
+          // The browser reports a rejection left floating in a later task: stay until then.
+          await wait(0);
+          activeSection = previous;
+        }
       },
       defer(task) { tasks.push(task); },
       skip(name, reason) { skipped[name] = String(reason); },
       note(key, value) { notes[key] = value; },
       async until(condition, limit = 5000, description = String(condition)) {
+        forgetPrimitive();
         const end = Date.now() + limit;
         for (;;) {
           const value = await condition();
           if (value) return value;
-          if (Date.now() >= end) throw new Error(`Timed out after ${limit} ms waiting for ${description}`);
+          if (Date.now() >= end) {
+            const error = new Error(`Timed out after ${limit} ms waiting for ${description}`);
+            remember(error, failureContext());
+            throw error;
+          }
           await wait(50);
         }
       },
     };
     const cleanup = [];
+    // As long as `cleanup`: only a failed teardown task has a context.
+    const cleanupContexts = [];
+    const leftOver = (message, context = null) => {
+      cleanup.push(message);
+      cleanupContexts.push(context);
+    };
     let confirmed = true;
     try {
       try { await load()(context); }
-      catch (error) { errors.push(text(error)); }
+      catch (error) { fail(error); }
+      // As in a section, for a rejection left floating outside one.
+      await wait(0);
+      activeSection = 'teardown';
       for (const task of tasks.reverse()) {
+        forgetPrimitive();
         try { await task(); }
-        catch (error) { cleanup.push(`teardown failed: ${text(error)}`); }
+        catch (error) { leftOver(`teardown failed: ${text(error)}`, contextOf(error) ?? failureContext()); }
       }
-      // Foundry may mount the sidebar's own token directory late; a popped-out or
-      // detached one is still reported.
-      const remaining = () => [...windows].filter(([id, app]) => {
-        if (opened.has(id)) return false;
-        const sidebar = page.ui?.placeables;
-        return !(id === 'tokens-tab' && sidebar?.element && app.options?.directory === sidebar
-          && app.element?.parentElement === sidebar.element);
-      });
+      const remaining = () => [...windows].filter(([id, app]) => !opened.has(id) && !isSidebarDirectory(id, app));
       const end = Date.now() + 3000;
       while (remaining().length && Date.now() < end) await wait(50);
       try {
         const after = snapshot();
-        for (const [id, app] of remaining()) cleanup.push(`open window: ${id} (${app.constructor.name})`);
+        for (const [id, app] of remaining()) leftOver(`open window: ${id} (${app.constructor.name})`);
         for (const [type, ids] of Object.entries(before.documents)) {
-          for (const id of after.documents[type] ?? []) if (!ids.has(id)) cleanup.push(`added ${type}: ${id}`);
-          for (const id of ids) if (!after.documents[type]?.has(id)) cleanup.push(`missing ${type}: ${id}`);
+          for (const id of after.documents[type] ?? []) if (!ids.has(id)) leftOver(`added ${type}: ${id}`);
+          for (const id of ids) if (!after.documents[type]?.has(id)) leftOver(`missing ${type}: ${id}`);
         }
         for (const [name, value] of Object.entries(before.values)) {
-          if (after.values[name] !== value) cleanup.push(`changed setting: ${name}`);
+          if (after.values[name] !== value) leftOver(`changed setting: ${name}`);
         }
       } catch (error) {
         confirmed = false;
-        cleanup.push(`the world's state could not be compared: ${error.message}`);
+        leftOver(`the world's state could not be compared: ${error.message}`);
       }
     } finally {
       console.error = originalError;
@@ -123,8 +190,10 @@ export async function runSuite(options, page, load) {
       page.removeEventListener('unhandledrejection', onRejection);
     }
     // Sent as JSON, so a note that cannot be serialized does not lose the result.
-    const result = { checks, errors, skipped, cleanup, confirmed };
+    const result = { checks, errors, errorContexts, skipped, cleanup, cleanupContexts, confirmed };
     try { return JSON.parse(JSON.stringify({ ...result, notes })); }
-    catch (error) { return { ...result, notes: {}, errors: [...errors, `Notes cannot be serialized: ${error.message}`] }; }
+    catch (error) {
+      return { ...result, notes: {}, errors: [...errors, `Notes cannot be serialized: ${error.message}`], errorContexts: [...errorContexts, null] };
+    }
   });
 }

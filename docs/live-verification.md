@@ -92,6 +92,7 @@ export default async ({ check, defer, until, skip, note }) => {
 | Function | Purpose |
 | --- | --- |
 | `check(name, ok, detail)` | Records a result; the suite continues. Returns whether it passed. |
+| `section(name, run)` | Runs a part of the suite, names it in failures and returns its result. Await it. |
 | `defer(task)` | Runs after the suite, last one first, even if the suite failed. |
 | `until(condition, timeout, description)` | Waits for a truthy value and returns it. Throws after `timeout` ms (5000 by default). |
 | `skip(name, reason)` | Reports something that was not checked. |
@@ -100,10 +101,20 @@ export default async ({ check, defer, until, skip, note }) => {
 - Register each `defer` right after creating what it removes.
 - A `console.error`, an uncaught error or an unhandled rejection fails the suite,
   unless it matches `development.test.allowedErrors`.
+- A failure is reported with its section, the open windows and their active tabs, as they
+  were when it happened. In nested sections the innermost counts, and `teardown` stands
+  for the `defer` tasks. Run sections one after another, not in parallel. Legacy
+  ApplicationV1 windows are not listed.
+- An error that leaves the suite outside a section is recorded after the suite's own
+  `finally` blocks. Use a section, or `defer`, to keep the windows it closes in the report.
 - Afterwards the runner compares the ids of world documents, scene tokens (or only
   the configured `collections`) and open windows, and the values of the configured settings, with those before. It reports differences and
   never repairs them. Edits to existing documents are not detected.
+- A failed suite doesn't stop the later ones. Pass `--fail-fast` to stop after it, e.g. to
+  inspect what it left over before anything else writes to the world.
 - Suites run in the joined tab. Keep it idle, and other users offline: what they
   create meanwhile is reported as left over.
+- If `development.test.allowedWorlds` is set, suites are refused in every other world. Don't
+  extend the list to get past a refusal: start a session in an approved world.
 - After "Cleanup unconfirmed", the suite may still be running. Look for its documents,
   and check whose they are before deleting any.
