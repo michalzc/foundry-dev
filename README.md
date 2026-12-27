@@ -598,6 +598,8 @@ argument forwarding, invalid ports, launches outside Git, and API link safety.
 Development checks exercise generated system/module launchers, configuration
 validation, and the Node.js launcher tests, including mocked HTTP and CDP
 activation flows. They do not start a licensed Foundry server.
+The `backlog-md` check runs the packaged Backlog.md: it creates a project and a
+task, then lists it.
 Run the runtime tests directly with `node --test tools/*.test.mjs`; tests that bundle
 suites are skipped if `esbuild` is not on PATH. The lock file was copied from
 flexible-d6 to preserve its toolchain baseline.

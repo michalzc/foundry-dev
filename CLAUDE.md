@@ -76,7 +76,8 @@ Checks never need a licensed Foundry archive or a running server.
   synthetic ZIP fixture and replace store paths in generated scripts while
   stripping their string context (`replace` / `replaceDependency`), so the
   `requireFile` archive is never realised. `development-config` asserts
-  invalid configs are rejected through `builtins.tryEval`.
+  invalid configs are rejected through `builtins.tryEval`. `backlog-md` uses no
+  fixture: it runs the real executable in a scratch Git repository.
 
 ## Conventions
 
