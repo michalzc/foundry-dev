@@ -8,6 +8,7 @@ them, verified against Foundry 14.371.
 | --- | --- |
 | `client/` | The in-game client, one source file per class: applications, sheets, sidebar, canvas, documents. |
 | `common/` | Code shared by client and server: data models, document schemas, constants, utils. |
+| `common/packages/` | Package manifest fields and schemas: path fields, package namespaces, media and quickstart assets (`_types.mjs`, `base-*.mjs`). |
 | `public/scripts/foundry.mjs` | The whole client bundled (`client/` and `common/`), plus the **Setup screen**, which exists only here (`Setup`, `SetupPackages`, `SetupMenu`, `SetupSidebar`, `SetupUpdate`…). About 220k lines: search it, don't read it. |
 | `public/lang/en.json` | Every UI string, as nested JSON. |
 | `templates/` | The Handlebars templates, by area; `templates/setup/` holds the Setup screen's. |

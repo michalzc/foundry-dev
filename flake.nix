@@ -32,6 +32,8 @@
               pkgs.nixd
               pkgs.nixfmt
               pkgs.gh
+              pkgs.nodejs_24
+              pkgs.esbuild
             ];
           };
         }

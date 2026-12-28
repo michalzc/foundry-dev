@@ -18,10 +18,16 @@ env vars or behaviour.
 nix flake check                                        # all checks (Nix integration + Node tests)
 nix flake check --all-systems --no-build               # evaluate the other platforms, which the line above skips
 nix build .#checks.x86_64-linux.foundry-14             # one check (see names at the end of tests/default.nix)
-node --test tools/*.test.mjs                           # runtime tests only (bundling tests need esbuild on PATH)
+node --test tools/*.test.mjs                           # runtime tests only
 node --test --test-name-pattern='<regex>' tools/start-dev.test.mjs   # single test
 nix fmt -- flake.nix lib/*.nix nix/*/*.nix tests/*.nix templates/project/flake.nix
 ```
+
+`nix flake check` sees only files tracked by Git: stage new files with `git add` first.
+Runtime tests run from a copy of `tools/`; pass external fixture paths to them through
+environment variables set in `runtimeCheck` in `tests/default.nix` (see `REQUIRE_ESBUILD`).
+To see why a check failed, run `nix build --no-link --print-build-logs .#checks.x86_64-linux.<name>`
+or `nix log .#checks.x86_64-linux.<name>`.
 
 Checks never need a licensed Foundry archive or a running server. GitHub runs
 both `nix flake check` commands on pull requests and `master`.
@@ -92,6 +98,9 @@ both `nix flake check` commands on pull requests and `master`.
 - The processes a session starts (Foundry, Chromium, build and watch commands)
   don't get `FOUNDRY_ADMIN_*`. Short-lived helpers such as `git` and esbuild may:
   these are local development instances.
+- Consumer build-check examples are safe by default: write only to validated temporary
+  output, validate destinations before writing, and do not assume a project script
+  honours a new option.
 - A new `start-dev` feature needs tests and a README update.
 
 ## Agent skills
