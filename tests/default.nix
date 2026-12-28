@@ -230,7 +230,8 @@ let
       '';
   # The template's outputs, with this flake as its foundry-dev input. It targets
   # x86_64-linux whatever system runs the checks, so they are only evaluated.
-  template = (import "${projectTemplate.path}/flake.nix").outputs {
+  # Appending to the path avoids a store copy, which `--no-build` does not make.
+  template = (import (projectTemplate.path + "/flake.nix")).outputs {
     foundry-dev.lib = flakeLib;
   };
   # Evaluates a derivation without making a check depend on it, so the licensed
@@ -246,6 +247,10 @@ let
       inherit (src) name;
       hash = src.outputHash;
     };
+  expectedArchive = version: hash: {
+    name = "FoundryVTT-${version}.zip";
+    inherit hash;
+  };
   sessionChecks = pkgs.lib.mapAttrs' (
     name: pattern:
     pkgs.lib.nameValuePair "development-runtime-${name}" (
@@ -428,10 +433,8 @@ sessionChecks
     assert config.debugPort == 9000;
     # The hash the consuming projects pin.
     assert
-      archiveOf template.packages.x86_64-linux.foundryvtt == {
-        name = "FoundryVTT-14.371.zip";
-        hash = "sha256-AjqoPT3ACvnbHeIGU9Exf2N/24DPM+8PiIW0DPN5wec=";
-      };
+      archiveOf template.packages.x86_64-linux.foundryvtt
+      == expectedArchive "14.371" "sha256-AjqoPT3ACvnbHeIGU9Exf2N/24DPM+8PiIW0DPN5wec=";
     assert builtins.all evaluates (
       builtins.attrValues template.packages.x86_64-linux
       ++ builtins.attrValues template.devShells.x86_64-linux
@@ -455,25 +458,15 @@ sessionChecks
           version = "14.999";
           sha256 = otherHash;
         }
-      ) == {
-        name = "FoundryVTT-14.999.zip";
-        hash = otherHash;
-      };
+      ) == expectedArchive "14.999" otherHash;
     # The same version from a ZIP with another hash.
-    assert
-      declared (preset // { sha256 = otherHash; }) == {
-        name = "FoundryVTT-14.371.zip";
-        hash = otherHash;
-      };
+    assert declared (preset // { sha256 = otherHash; }) == expectedArchive "14.371" otherHash;
     # An archive declared without a preset.
     assert
       declared {
         version = "13.351";
         sha256 = otherHash;
-      } == {
-        name = "FoundryVTT-13.351.zip";
-        hash = otherHash;
-      };
+      } == expectedArchive "13.351" otherHash;
     pkgs.runCommand "foundry-archives-evaluation" { } "touch $out";
   # The session tests take about 20 seconds each, so each has its own derivation
   # and they build in parallel.

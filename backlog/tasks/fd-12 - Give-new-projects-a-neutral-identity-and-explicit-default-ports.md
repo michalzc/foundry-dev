@@ -5,12 +5,12 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-27T19:11:16Z'
-updated_date: '2026-12-28T13:50:13Z'
+updated_date: '2026-12-28T13:58:11Z'
 field_updated_at:
   status: '2026-12-28T13:50:13.916Z'
   assignee: '2026-12-28T13:48:50.578Z'
   labels: '2026-12-28T13:36:51.640Z'
-  content: '2026-12-28T13:50:13.916Z'
+  content: '2026-12-28T13:58:11.098Z'
 labels:
   - ready-for-agent
 dependencies: []
@@ -143,5 +143,9 @@ The project template now uses my-system / my-system-dev / "My System Development
 
 The new project-template check evaluates the exported template with this flake's factory: identity, ports, every package, shell and app. It only evaluates them, so it never depends on the licensed archive.
 
-Verified: the check failed on the old template; nix flake check and nix flake check --all-systems --no-build pass; temporary mutations (package ID "../escape", missing semicolon) each made nix flake check fail. The mkFoundryEnvironment port defaults and the template Foundry version and hash are unchanged (FD-7).
+Verified: the check failed on the old template; temporary mutations (package ID "../escape", missing semicolon) each made nix flake check fail.
+
+Corrected in review: the first version imported the template through a store copy, so nix flake check --all-systems --no-build failed whenever that copy was not in the store yet, as on a fresh CI runner. The check now imports the template by path. That command passes with never-stored template content and with an empty store, and an invalid package ID reports the configuration error; nix flake check passes.
+
+The mkFoundryEnvironment port defaults are unchanged. FD-7 covers the template Foundry version and hash.
 <!-- SECTION:FINAL_SUMMARY:END -->
