@@ -30,7 +30,10 @@ To see why a check failed, run `nix build --no-link --print-build-logs .#checks.
 or `nix log .#checks.x86_64-linux.<name>`.
 
 Checks never need a licensed Foundry archive or a running server. GitHub runs
-both `nix flake check` commands on pull requests and `master`.
+both `nix flake check` commands on pull requests and `master`. For changes only
+in `tools/` or docs, `node --test tools/*.test.mjs` is enough locally; changes to
+Nix files (`flake.nix`, `lib/`, `nix/`, `templates/`, `tests/`) also need
+`nix flake check`, and run `nix fmt` on changed Nix files.
 
 ## Architecture
 
@@ -81,7 +84,10 @@ both `nix flake check` commands on pull requests and `master`.
   references in `foundry-14-notes.md` against the sources before changing its
   stated version.
 - `tools/start-dev.test.mjs`: `node:test` suite using fake executables, a mock
-  Foundry HTTP server and a mock CDP endpoint.
+  Foundry HTTP server and a mock CDP endpoint. `tools/fixtures/` holds the fake
+  npm, start-foundry and Chromium scripts plus their shared WebSocket helper;
+  the Chromium fixture's header lists the control files that trigger startup
+  errors, reloads and disconnects.
 - `tests/default.nix`: Nix checks. They swap the licensed package for a
   synthetic ZIP fixture and replace store paths in generated scripts while
   stripping their string context (`replace` / `replaceDependency`), so the
@@ -91,6 +97,9 @@ both `nix flake check` commands on pull requests and `master`.
 
 ## Conventions
 
+- Work on a topic branch created from `master` (for example
+  `feature/fd-N-<slug>` or `fix/fd-N-<slug>`); keep `master` clean and commit
+  the code with its task changes.
 - Node.js major is chosen by the consumer (`nodejsMajor`, default 24; Foundry
   13 uses 22). Tests cover both v13 and v14 archive layouts.
 - Commands in `development` are argv arrays: never pass them through a shell.

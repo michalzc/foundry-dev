@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
+import websocket from './fixtures/websocket.cjs';
 import { runSuite } from './foundry-test-page.mjs';
 import { bundleSuite, testArguments, testSession } from './foundry-test.mjs';
 import { executable } from './start-dev.mjs';
@@ -351,26 +351,14 @@ async function project(t, { page = fakePage().page, suites, urls = ['/game'], on
   server.on('upgrade', (req, socket) => {
     sockets.add(socket);
     socket.on('error', () => {});
-    const key = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
-    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${key}\r\n\r\n`);
-    let data = Buffer.alloc(0);
-    socket.on('data', async chunk => {
-      data = Buffer.concat([data, chunk]);
-      if (data.length < 14 || (data[0] & 15) !== 1) return;
-      const short = data[1] & 127;
-      const [length, offset] = short === 126 ? [data.readUInt16BE(2), 4] : short === 127 ? [Number(data.readBigUInt64BE(2)), 10] : [short, 2];
-      if (data.length < offset + 4 + length) return;
-      const body = data.subarray(offset + 4, offset + 4 + length).map((byte, i) => byte ^ data[offset + i % 4]);
-      data = Buffer.alloc(0);
-      const { id, params } = JSON.parse(Buffer.from(body));
+    websocket.accept(req, socket);
+    websocket.listen(socket, async ({ id, params }) => {
       received.push(params.expression);
       if (onEvaluate) return onEvaluate(socket);
       let result;
       try { result = { result: { value: await runInNewContext(params.expression, { window: page, page }) } }; }
       catch (error) { result = { exceptionDetails: { text: error.message } }; }
-      const answer = Buffer.from(JSON.stringify({ id, result }));
-      const header = Buffer.from(answer.length < 126 ? [129, answer.length] : [129, 126, answer.length >> 8, answer.length & 255]);
-      socket.write(Buffer.concat([header, answer]));
+      socket.write(websocket.frame(JSON.stringify({ id, result })));
     });
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

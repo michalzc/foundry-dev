@@ -11,6 +11,12 @@ Commit task changes together with the work they describe. The repository is also
 a project of the workspace in `../foundry-projects-workspace`. Dependencies work
 only within one project, so read the description for blockers in other projects.
 
+## Branches
+
+Before changing code for a task, create a topic branch from `master`, named after
+the task, for example `feature/fd-N-<slug>` or `fix/fd-N-<slug>`. Commit the code
+and task changes together on that branch; keep `master` for merged work.
+
 ## Numbers
 
 Write `FD-N` for a task. `#N` is a GitHub pull request.

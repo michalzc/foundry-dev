@@ -5,7 +5,9 @@ import { chmod, copyFile, mkdir, mkdtemp, open, readdir, readFile, realpath, rm,
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import websocket from './fixtures/websocket.cjs';
 import { activateModule, browserError, browserLines, browserWebGL, buildTracker, controlRequest, controlServer, createWorldRequest, enableBrowserModule, executable, followBrowser, foundryClient, holdsFiles, joinBrowserWorld, joinWorld, lineSplitter, linkPackage, main, plainText, port, readState, reloadBrowser, reloadSession, reportStatus, restartSession, SESSION_SWITCH, SESSION_VARIABLE, shutDownBrowserWorld, shutDownWorld, stackFrame, startupRecorder, stateFile, stopStaleSession, waitForBuild, watchPatterns, webglAvailable, writeState } from './start-dev.mjs';
 
 async function temporary(t) {
@@ -78,6 +80,12 @@ test('Foundry HTTP client preserves cookies and sends same-origin POST requests 
   assert.equal((await request('/create', { action: 'createWorld' })).status, 200);
 });
 
+// Runs a fixture script from tools/fixtures with the test's Node executable.
+async function installFixtureScript(root, name, bin) {
+  const fixture = fileURLToPath(new URL(`./fixtures/${name}.cjs`, import.meta.url));
+  await command(join(root, 'bin', bin), `require(${JSON.stringify(fixture)});`);
+}
+
 // A project with fake npm, git, Foundry and Chromium executables, which record what they do in `events`.
 async function sessionFixture(t, packageType, foundryVersion) {
   const root = await temporary(t);
@@ -93,190 +101,9 @@ async function sessionFixture(t, packageType, foundryVersion) {
     browserProfile: '.dev/chromium', port: 32000, debugPort: 9222, foundryVersion,
     foundryLauncher: join(root, 'bin', 'start-foundry'), browserArgs: ['--enable-gpu'],
   }));
-  await command(join(root, 'bin', 'npm'), `
-const fs = require('node:fs');
-fs.appendFileSync('events', process.argv.slice(2).join(' ') + '\\n');
-if (process.argv[2] === 'watch') {
-  // Rebuilds whenever the file "edit" changes; a build of "broken" fails.
-  const read = () => fs.existsSync('edit') ? fs.readFileSync('edit', 'utf8') : '';
-  let last = read();
-  const rebuild = () => {
-    const text = read();
-    console.log('\\nbuild started...');
-    setTimeout(() => {
-      if (text.includes('broken')) return console.error('Build failed with 1 error:\\n\\n\\x1b[31m[PARSE_ERROR] \\x1b[0mUnexpected token\\n    at parse (/tool/parser.js:1:2)');
-      fs.appendFileSync('events', 'built ' + text + '\\n');
-      console.log('built in 300ms.');
-    }, 300);
-  };
-  rebuild();
-  setInterval(() => { const text = read(); if (text !== last) { last = text; rebuild(); } }, 50);
-} else {
-  if (fs.existsSync('slow-build')) { fs.appendFileSync('events', 'slow build\\n'); setInterval(() => {}, 1000); return; }
-  if (fs.existsSync('broken-pack')) { console.error('\x1b[31mInvalid pack\x1b[39m\\n    at compile (/tool/packs.js:1:2)'); process.exit(3); }
-  fs.mkdirSync('output with spaces', { recursive: true });
-}
-`);
-  await command(join(root, 'bin', 'start-foundry'), `
-const http = require('node:http');
-const fs = require('node:fs');
-const path = require('node:path');
-const manifest = path.join(process.env.FOUNDRY_DATA_PATH, 'Data/worlds/example-world/world.json');
-const needs = name => fs.existsSync('needs-' + name);
-let active = Boolean(process.env.FOUNDRY_WORLD) && fs.existsSync(manifest) && !needs('license') && !needs('auth');
-fs.appendFileSync('events', 'foundry:' + process.pid + '\\n');
-fs.writeFileSync('foundry-args', JSON.stringify(process.argv.slice(2)));
-const server = http.createServer(async (req, res) => {
-  if (req.url === '/api/status' && fs.existsSync('broken-status')) { res.writeHead(500); return res.end(); }
-  if (req.url === '/api/status') return res.end(JSON.stringify({active, world: 'example-world', system: 'example-system'}));
-  if (req.url === '/') { res.writeHead(302, {Location: needs('license') ? '/license' : active ? '/join' : '/setup'}); return res.end(); }
-  if (req.method === 'POST' && req.headers.origin !== 'http://' + req.headers.host) {
-    res.writeHead(400); return res.end(JSON.stringify({error: 'The request could not be processed.'}));
-  }
-  if (req.method === 'POST' && needs('auth')) { res.writeHead(403); return res.end('{}'); }
-  let body = ''; for await (const chunk of req) body += chunk;
-  const data = JSON.parse(body);
-  fs.appendFileSync('events', data.action + '\\n');
-  if (data.action === 'createWorld') {
-    fs.writeFileSync('create-request', JSON.stringify({url: req.url, launch: data.launch ?? null}));
-    if (fs.existsSync(manifest)) { res.statusCode = 400; return res.end('{}'); }
-    fs.mkdirSync(path.dirname(manifest), {recursive: true});
-    fs.writeFileSync(manifest, JSON.stringify({id: data.id, system: data.system, sentinel: 'preserved'}));
-  }
-  if (data.action === 'launchWorld') active = true;
-  if (data.action === 'worldShutdown') active = false;
-  res.end('{}');
-});
-server.listen(Number(process.env.FOUNDRY_PORT), '127.0.0.1');
-`);
-  await command(join(root, 'bin', 'chromium'), `
-const http = require('node:http');
-const crypto = require('node:crypto');
-const fs = require('node:fs');
-const args = process.argv.slice(2);
-fs.appendFileSync('events', 'chromium:' + process.pid + '\\n');
-fs.writeFileSync('browser-args', JSON.stringify(args));
-const port = Number(args.find(a => a.startsWith('--remote-debugging-port=')).split('=')[1]);
-const url = args.at(-1);
-const server = http.createServer((req,res) => {
-  const tab = {type:'page', url, webSocketDebuggerUrl:'ws://127.0.0.1:' + port + '/page'};
-  res.end(JSON.stringify(req.url === '/json/list' ? [tab] : tab));
-});
-const sockets = new Set();
-let timestamp = 1;
-function frame(value) {
-  const body = Buffer.from(value);
-  if (body.length < 126) return Buffer.concat([Buffer.from([129, body.length]), body]);
-  if (body.length < 65536) {
-    const header = Buffer.alloc(4);
-    header[0] = 129; header[1] = 126; header.writeUInt16BE(body.length, 2);
-    return Buffer.concat([header, body]);
-  }
-  const header = Buffer.alloc(10);
-  header[0] = 129; header[1] = 127; header.writeBigUInt64BE(BigInt(body.length), 2);
-  return Buffer.concat([header, body]);
-}
-function sendError(socket, text, at) {
-  socket.write(frame(JSON.stringify({method:'Runtime.consoleAPICalled', params:{type:'error', timestamp:at, args:[{type:'string', value:text}]}})));
-}
-function broadcast(text) {
-  for (const socket of sockets) if (socket.follower) sendError(socket, text, ++timestamp);
-}
-function takeError(file) {
-  if (!fs.existsSync(file)) return undefined;
-  const text = fs.readFileSync(file, 'utf8').trim();
-  fs.unlinkSync(file);
-  return text;
-}
-async function handle(message, socket) {
-  if (message.method === 'Runtime.enable') {
-    socket.follower = true;
-    const text = takeError('startup-error') ?? (fs.existsSync('no-startup-error') ? null : 'x');
-    if (text !== null) sendError(socket, text, 1);
-    if (fs.existsSync('drop-on-enable')) {
-      fs.unlinkSync('drop-on-enable');
-      socket.end();
-    }
-    return;
-  }
-  if (message.method === 'Log.enable') return;
-  if (socket.follower && message.method === 'Runtime.evaluate') {
-    const text = takeError('barrier-error');
-    if (text !== undefined) {
-      setTimeout(() => {
-        if (socket.destroyed) return;
-        sendError(socket, text, ++timestamp);
-        socket.write(frame(JSON.stringify({id: message.id, result: {}})));
-      }, 600);
-      return;
-    }
-    socket.write(frame(JSON.stringify({id: message.id, result: {}})));
-    return;
-  }
-  fs.appendFileSync('events', 'cdp ' + (message.params.expression?.includes('webgl2') ? 'webgl' : message.method) + '\\n');
-  if (message.method === 'Page.navigate' && message.params.url?.endsWith('/join')) {
-    const text = takeError('join-error');
-    if (text !== undefined) broadcast(text);
-  }
-  if (message.method === 'Page.reload') {
-    const text = takeError('reload-error');
-    if (text !== undefined) broadcast(text);
-  }
-  if (message.method === 'Runtime.evaluate' && message.params.expression?.includes('joinWorld')) {
-    const text = takeError('ready-error');
-    if (text !== undefined) broadcast(text);
-  }
-  let value = {state:'ready',active:true};
-  if (message.params.expression?.includes('webgl2')) value = !fs.existsSync('no-webgl');
-  if (message.params.expression?.includes('worldShutdown')) {
-    if (fs.existsSync('refuse-shutdown')) value = {state:'login',active:true};
-    else {
-      await fetch(url + '/setup', {method:'POST', headers:{Origin:url}, body:JSON.stringify({action:'worldShutdown'})});
-      value = {state:'sent',status:0};
-    }
-  }
-  const body = frame(JSON.stringify({id: message.id, result:{frameId:'1', result:{value}}}));
-  socket.end(body);
-}
-server.on('upgrade', (req,socket) => {
-  const key = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
-  socket.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: ' + key + '\\r\\n\\r\\n');
-  sockets.add(socket);
-  socket.on('close', () => sockets.delete(socket));
-  socket.on('error', () => {});
-  let buffered = Buffer.alloc(0);
-  let queue = Promise.resolve();
-  socket.on('data', chunk => {
-    buffered = Buffer.concat([buffered, chunk]);
-    while (buffered.length >= 2) {
-      const opcode = buffered[0] & 15;
-      let length = buffered[1] & 127;
-      let offset = 2;
-      if (length === 126) {
-        if (buffered.length < 4) return;
-        length = buffered.readUInt16BE(2);
-        offset = 4;
-      } else if (length === 127) {
-        if (buffered.length < 10) return;
-        length = Number(buffered.readBigUInt64BE(2));
-        offset = 10;
-      }
-      const masked = (buffered[1] & 128) !== 0;
-      const start = offset + (masked ? 4 : 0);
-      if (buffered.length < start + length) return;
-      const mask = masked ? Buffer.from(buffered.subarray(offset, offset + 4)) : null;
-      const body = Buffer.from(buffered.subarray(start, start + length));
-      buffered = buffered.subarray(start + length);
-      if (masked) for (let i = 0; i < body.length; i++) body[i] ^= mask[i % 4];
-      if (opcode === 8) { socket.end(); return; }
-      if (opcode !== 1) continue;
-      const message = JSON.parse(body.toString());
-      queue = queue.then(() => handle(message, socket)).catch(() => {});
-    }
-  });
-});
-server.listen(port, '127.0.0.1');
-`);
+  await installFixtureScript(root, 'npm', 'npm');
+  await installFixtureScript(root, 'start-foundry', 'start-foundry');
+  await installFixtureScript(root, 'chromium', 'chromium');
   return { root, configPath };
 }
 
@@ -706,7 +533,6 @@ for (const [name, prepare, error] of [
 
 // Minimal CDP server which runs the actual serialized browser function.
 async function cdpFixture(t, game, transientTab = false, evaluate) {
-  const { createHash } = await import('node:crypto');
   const { runInNewContext } = await import('node:vm');
   const sockets = new Set();
   const methods = [];
@@ -720,26 +546,8 @@ async function cdpFixture(t, game, transientTab = false, evaluate) {
   server.on('upgrade', (req, socket) => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
-    const key = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
-    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${key}\r\n\r\n`);
-    let buffered = Buffer.alloc(0);
-    socket.on('data', async chunk => {
-      buffered = Buffer.concat([buffered, chunk]);
-      if (buffered.length < 6 || (buffered[0] & 15) !== 1) return;
-      let length = buffered[1] & 127;
-      let offset = 2;
-      if (length === 126) {
-        if (buffered.length < 8) return;
-        length = buffered.readUInt16BE(2);
-        offset = 4;
-      }
-      if (buffered.length < offset + 4 + length) return;
-      const mask = buffered.subarray(offset, offset + 4);
-      const body = Buffer.from(buffered.subarray(offset + 4, offset + 4 + length));
-      buffered = buffered.subarray(offset + 4 + length);
-      if (buffered.length) setImmediate(() => socket.emit('data', Buffer.alloc(0)));
-      for (let i = 0; i < body.length; i++) body[i] ^= mask[i % 4];
-      const request = JSON.parse(body);
+    websocket.accept(req, socket);
+    websocket.listen(socket, async request => {
       methods.push(request.method);
       requests.push(request);
       let result = {};
@@ -749,8 +557,7 @@ async function cdpFixture(t, game, transientTab = false, evaluate) {
       if (request.method === 'Runtime.evaluate' && evaluate) {
         result = await evaluate(request.params.expression, ++evaluations);
         if (result.error) {
-          const response = Buffer.from(JSON.stringify({ id: request.id, error: result.error }));
-          return socket.write(Buffer.concat([Buffer.from([129, response.length]), response]));
+          return socket.write(websocket.frame(JSON.stringify({ id: request.id, error: result.error })));
         }
       } else if (request.method === 'Runtime.evaluate') {
         evaluations++;
@@ -761,12 +568,7 @@ async function cdpFixture(t, game, transientTab = false, evaluate) {
           result = { exceptionDetails: { exception: { description: error.message } } };
         }
       }
-      const response = Buffer.from(JSON.stringify({ id: request.id, result }));
-      const header = Buffer.alloc(response.length < 126 ? 2 : 4);
-      header[0] = 129;
-      header[1] = response.length < 126 ? response.length : 126;
-      if (response.length >= 126) header.writeUInt16BE(response.length, 2);
-      socket.write(Buffer.concat([header, response]));
+      socket.write(websocket.frame(JSON.stringify({ id: request.id, result })));
     });
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -1302,8 +1104,9 @@ test('browser log follows the tab, reconnects without repeating messages, and st
     assert.ok(check(), JSON.stringify({ methods, printed }));
   }
   function send(text, timestamp) {
-    const event = Buffer.from(JSON.stringify({ method: 'Log.entryAdded', params: { entry: { level: 'error', text, timestamp } } }));
-    for (const socket of sockets) socket.write(Buffer.concat([Buffer.from([129, event.length]), event]));
+    for (const socket of sockets) {
+      socket.write(websocket.frame(JSON.stringify({ method: 'Log.entryAdded', params: { entry: { level: 'error', text, timestamp } } })));
+    }
   }
   await until(() => methods.length === 2);
   assert.deepEqual(methods, ['Runtime.enable', 'Log.enable']);
@@ -1333,8 +1136,9 @@ test('replayed errors are skipped without dropping repeated occurrences at the s
     assert.ok(check(), JSON.stringify({ methods, printed }));
   }
   function send(text, timestamp) {
-    const event = Buffer.from(JSON.stringify({ method: 'Log.entryAdded', params: { entry: { level: 'error', text, timestamp } } }));
-    for (const socket of sockets) socket.write(Buffer.concat([Buffer.from([129, event.length]), event]));
+    for (const socket of sockets) {
+      socket.write(websocket.frame(JSON.stringify({ method: 'Log.entryAdded', params: { entry: { level: 'error', text, timestamp } } })));
+    }
   }
   await until(() => methods.length === 2);
   send('repeat', 1);
