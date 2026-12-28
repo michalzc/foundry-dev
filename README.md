@@ -562,10 +562,12 @@ packs), and adapt the code build command if the project does not use Vite:
   project pack script that could replace live output; adapt `compilePacks` if the project's
   layout or manifest pack paths differ.
 - It checks the built manifest's `scripts`, `esmodules`, `styles`, `languages[].path`,
-  `packs[].path`, `packs[].banner`, `background` and package-local `media` assets as files
-  and pack directories. Package-local `systems/<id>/` and `modules/<id>/` prefixes resolve
-  against the output; remote URLs are ignored and symlinks may not leave the output
-  directory. A missing declared path fails verification.
+  `packs[].path`, `packs[].banner`, `background`, `quickstart.world.background`,
+  `quickstart.world.cover` and package-local `media` assets as files and pack directories.
+  Package-local paths in the manifest's own namespace (`systems/<id>/` for a system,
+  `modules/<id>/` for a module) resolve against the output; other namespaces are rejected,
+  remote URLs are ignored and symlinks may not leave the output directory. A missing
+  declared path fails verification.
 
 The example creates the temporary directory, builds code and packs there, verifies the
 manifest, and removes the directory on success and on any failure. It never writes to the

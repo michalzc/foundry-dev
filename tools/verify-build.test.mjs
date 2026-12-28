@@ -51,11 +51,12 @@ const CODE_FILES = {
   'lang/en.json': '{}\n',
 };
 
-function buildScript(files, exitCode) {
-  return `import { mkdir, writeFile } from 'node:fs/promises';
+function buildScript(files, exitCode, linkPacksTo) {
+  return `import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 ${exitCode ? `process.exit(${exitCode});` : ''}
 const outDir = process.argv[process.argv.indexOf('--outDir') + 1];
+${linkPacksTo ? `await symlink(${JSON.stringify(linkPacksTo)}, join(outDir, 'packs'), 'dir');` : ''}
 for (const [path, contents] of Object.entries(${JSON.stringify(files)})) {
   const target = join(outDir, path);
   await mkdir(dirname(target), { recursive: true });
@@ -64,7 +65,7 @@ for (const [path, contents] of Object.entries(${JSON.stringify(files)})) {
 `;
 }
 
-async function project(t, { manifest = MANIFEST, codeFiles = CODE_FILES, fail } = {}) {
+async function project(t, { manifest = MANIFEST, codeFiles = CODE_FILES, fail, linkPacks = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'verify-build-project-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, 'tools'), { recursive: true });
@@ -81,6 +82,7 @@ async function project(t, { manifest = MANIFEST, codeFiles = CODE_FILES, fail } 
   await writeFile(join(root, 'tools', 'build-code.mjs'), buildScript(
     { ...codeFiles, 'system.json': JSON.stringify(manifest) },
     fail === 'code' ? 2 : undefined,
+    linkPacks ? join(root, 'build', 'packs') : undefined,
   ));
   // A real project pack script with this interface would replace live output.
   await writeFile(join(root, 'tools', 'build-packs.mjs'), `
@@ -178,7 +180,7 @@ test('verifies package-local image assets and ignores remote URLs', async t => {
   const manifest = {
     id: 'example',
     background: 'systems/example/assets/background.png',
-    packs: [{ name: 'example', path: 'packs/example', banner: 'modules/example/assets/banner.png' }],
+    packs: [{ name: 'example', path: 'packs/example', banner: 'systems/example/assets/banner.png' }],
     media: [{ url: 'https://example.com/banner.png', thumbnail: 'assets/media.png' }],
   };
   await writeFile(join(root, 'system.json'), JSON.stringify(manifest));
@@ -188,6 +190,40 @@ test('verifies package-local image assets and ignores remote URLs', async t => {
     'assets/background.png',
     'assets/media.png',
   ]);
+});
+
+test('verifies module quickstart images and rejects the wrong package namespace', async t => {
+  const root = await output(t);
+  await touch(root, 'assets/background.png');
+  await touch(root, 'assets/cover.png');
+  const manifest = {
+    id: 'example',
+    type: 'module',
+    quickstart: {
+      world: {
+        background: 'modules/example/assets/background.png',
+        cover: 'modules/example/assets/cover.png',
+      },
+    },
+  };
+  await writeFile(join(root, 'module.json'), JSON.stringify(manifest));
+  assert.deepEqual(await verifyManifest(root, 'module.json'), [
+    'assets/background.png',
+    'assets/cover.png',
+  ]);
+  await rm(join(root, 'assets/cover.png'));
+  await assert.rejects(
+    verifyManifest(root, 'module.json'),
+    /quickstart\.world\.cover \(modules\/example\/assets\/cover\.png\) is missing/,
+  );
+  await writeFile(join(root, 'system.json'), JSON.stringify({
+    id: 'example',
+    background: 'modules/example/assets/background.png',
+  }));
+  await assert.rejects(
+    verifyManifest(root),
+    /background: references modules\/example\/ \(expected systems\/example\/\)/,
+  );
 });
 
 test('reports missing and escaping manifest paths', async t => {
@@ -225,6 +261,14 @@ test('rejects symlinks that resolve outside the output directory', async t => {
     verifyManifest(root),
     /esmodules\[0\] \(module\/example\.js\) points outside the output directory/,
   );
+});
+
+test('rejects a manifest symlink outside the output directory', async t => {
+  const root = await output(t);
+  const outside = await output(t);
+  await touch(outside, 'system.json', JSON.stringify({ esmodules: [] }));
+  await symlink(join(outside, 'system.json'), join(root, 'system.json'));
+  await assert.rejects(verifyManifest(root), /built manifest system\.json points outside the output directory/);
 });
 
 test('requires readable manifests and the right output types', async t => {
@@ -279,6 +323,12 @@ test('a missing declared image fails verification and still cleans up', async t 
   });
   assert.equal(result.code, 1);
   assert.match(result.stderr, /background \(systems\/example\/assets\/missing-background\.png\) is missing/);
+});
+
+test('a code build leaving a symlinked packs directory cannot touch live packs', async t => {
+  const result = await runIsolated(t, { linkPacks: true });
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /packs build destination is a symlink/);
 });
 
 test('a failed code build stops verification and still removes temporary output', async t => {
