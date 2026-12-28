@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { activateModule, browserError, browserLines, browserWebGL, buildTracker, controlRequest, controlServer, createWorldRequest, enableBrowserModule, executable, followBrowser, foundryClient, holdsFiles, joinBrowserWorld, joinWorld, lineSplitter, linkPackage, main, plainText, port, readState, reloadBrowser, reloadSession, reportStatus, restartSession, SESSION_SWITCH, SESSION_VARIABLE, shutDownBrowserWorld, shutDownWorld, stackFrame, stateFile, stopStaleSession, waitForBuild, watchPatterns, webglAvailable, writeState } from './start-dev.mjs';
+import { activateModule, browserError, browserLines, browserWebGL, buildTracker, controlRequest, controlServer, createWorldRequest, enableBrowserModule, executable, followBrowser, foundryClient, holdsFiles, joinBrowserWorld, joinWorld, lineSplitter, linkPackage, main, plainText, port, readState, reloadBrowser, reloadSession, reportStatus, restartSession, SESSION_SWITCH, SESSION_VARIABLE, shutDownBrowserWorld, shutDownWorld, stackFrame, startupRecorder, stateFile, stopStaleSession, waitForBuild, watchPatterns, webglAvailable, writeState } from './start-dev.mjs';
 
 async function temporary(t) {
   const root = await mkdtemp(join(tmpdir(), 'foundry dev launcher '));
@@ -162,43 +162,236 @@ const server = http.createServer((req,res) => {
   const tab = {type:'page', url, webSocketDebuggerUrl:'ws://127.0.0.1:' + port + '/page'};
   res.end(JSON.stringify(req.url === '/json/list' ? [tab] : tab));
 });
-server.on('upgrade', (req,socket) => {
-  const key = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
-  socket.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: ' + key + '\\r\\n\\r\\n');
-  let buffered = Buffer.alloc(0);
-  let answered = false;
-  socket.on('data', async data => {
-    if (answered) return;
-    buffered = Buffer.concat([buffered, data]);
-    if (buffered.length < 4) return;
-    let length = buffered[1] & 127;
-    let offset = 2;
-    if (length === 126) { length = buffered.readUInt16BE(2); offset = 4; }
-    if (buffered.length < offset + 4 + length) return;
-    const mask = buffered.subarray(offset, offset + 4);
-    const request = Buffer.from(buffered.subarray(offset + 4, offset + 4 + length));
-    for (let i = 0; i < request.length; i++) request[i] ^= mask[i % 4];
-    answered = true;
-    const message = JSON.parse(request);
-    if (message.method === 'Runtime.enable') {
-      const event = Buffer.from(JSON.stringify({method:'Runtime.consoleAPICalled',params:{type:'error',timestamp:1,args:[{type:'string',value:'x'}]}}));
-      return socket.write(Buffer.concat([Buffer.from([129,event.length]),event]));
+const sockets = new Set();
+let timestamp = 1;
+function frame(value) {
+  const body = Buffer.from(value);
+  if (body.length < 126) return Buffer.concat([Buffer.from([129, body.length]), body]);
+  if (body.length < 65536) {
+    const header = Buffer.alloc(4);
+    header[0] = 129; header[1] = 126; header.writeUInt16BE(body.length, 2);
+    return Buffer.concat([header, body]);
+  }
+  const header = Buffer.alloc(10);
+  header[0] = 129; header[1] = 127; header.writeBigUInt64BE(BigInt(body.length), 2);
+  return Buffer.concat([header, body]);
+}
+function sendError(socket, text, at) {
+  socket.write(frame(JSON.stringify({method:'Runtime.consoleAPICalled', params:{type:'error', timestamp:at, args:[{type:'string', value:text}]}})));
+}
+function broadcast(text) {
+  for (const socket of sockets) if (socket.follower) sendError(socket, text, ++timestamp);
+}
+function takeError(file) {
+  if (!fs.existsSync(file)) return undefined;
+  const text = fs.readFileSync(file, 'utf8').trim();
+  fs.unlinkSync(file);
+  return text;
+}
+async function handle(message, socket) {
+  if (message.method === 'Runtime.enable') {
+    socket.follower = true;
+    const text = takeError('startup-error') ?? (fs.existsSync('no-startup-error') ? null : 'x');
+    if (text !== null) sendError(socket, text, 1);
+    if (fs.existsSync('drop-on-enable')) {
+      fs.unlinkSync('drop-on-enable');
+      socket.end();
     }
-    fs.appendFileSync('events', 'cdp ' + (message.params.expression?.includes('webgl2') ? 'webgl' : message.method) + '\\n');
-    let value = {state:'ready',active:true};
-    if (message.params.expression?.includes('webgl2')) value = !fs.existsSync('no-webgl');
-    if (message.params.expression?.includes('worldShutdown')) {
+    return;
+  }
+  if (message.method === 'Log.enable') return;
+  if (socket.follower && message.method === 'Runtime.evaluate') {
+    const text = takeError('barrier-error');
+    if (text !== undefined) {
+      setTimeout(() => {
+        if (socket.destroyed) return;
+        sendError(socket, text, ++timestamp);
+        socket.write(frame(JSON.stringify({id: message.id, result: {}})));
+      }, 600);
+      return;
+    }
+    socket.write(frame(JSON.stringify({id: message.id, result: {}})));
+    return;
+  }
+  fs.appendFileSync('events', 'cdp ' + (message.params.expression?.includes('webgl2') ? 'webgl' : message.method) + '\\n');
+  if (message.method === 'Page.navigate' && message.params.url?.endsWith('/join')) {
+    const text = takeError('join-error');
+    if (text !== undefined) broadcast(text);
+  }
+  if (message.method === 'Page.reload') {
+    const text = takeError('reload-error');
+    if (text !== undefined) broadcast(text);
+  }
+  if (message.method === 'Runtime.evaluate' && message.params.expression?.includes('joinWorld')) {
+    const text = takeError('ready-error');
+    if (text !== undefined) broadcast(text);
+  }
+  let value = {state:'ready',active:true};
+  if (message.params.expression?.includes('webgl2')) value = !fs.existsSync('no-webgl');
+  if (message.params.expression?.includes('worldShutdown')) {
+    if (fs.existsSync('refuse-shutdown')) value = {state:'login',active:true};
+    else {
       await fetch(url + '/setup', {method:'POST', headers:{Origin:url}, body:JSON.stringify({action:'worldShutdown'})});
       value = {state:'sent',status:0};
     }
-    const body = Buffer.from(JSON.stringify({id:1,result:{frameId:'1',result:{value}}}));
-    socket.end(Buffer.concat([Buffer.from([129,body.length]),body]));
+  }
+  const body = frame(JSON.stringify({id: message.id, result:{frameId:'1', result:{value}}}));
+  socket.end(body);
+}
+server.on('upgrade', (req,socket) => {
+  const key = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+  socket.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: ' + key + '\\r\\n\\r\\n');
+  sockets.add(socket);
+  socket.on('close', () => sockets.delete(socket));
+  socket.on('error', () => {});
+  let buffered = Buffer.alloc(0);
+  let queue = Promise.resolve();
+  socket.on('data', chunk => {
+    buffered = Buffer.concat([buffered, chunk]);
+    while (buffered.length >= 2) {
+      const opcode = buffered[0] & 15;
+      let length = buffered[1] & 127;
+      let offset = 2;
+      if (length === 126) {
+        if (buffered.length < 4) return;
+        length = buffered.readUInt16BE(2);
+        offset = 4;
+      } else if (length === 127) {
+        if (buffered.length < 10) return;
+        length = Number(buffered.readBigUInt64BE(2));
+        offset = 10;
+      }
+      const masked = (buffered[1] & 128) !== 0;
+      const start = offset + (masked ? 4 : 0);
+      if (buffered.length < start + length) return;
+      const mask = masked ? Buffer.from(buffered.subarray(offset, offset + 4)) : null;
+      const body = Buffer.from(buffered.subarray(start, start + length));
+      buffered = buffered.subarray(start + length);
+      if (masked) for (let i = 0; i < body.length; i++) body[i] ^= mask[i % 4];
+      if (opcode === 8) { socket.end(); return; }
+      if (opcode !== 1) continue;
+      const message = JSON.parse(body.toString());
+      queue = queue.then(() => handle(message, socket)).catch(() => {});
+    }
   });
 });
 server.listen(port, '127.0.0.1');
 `);
   return { root, configPath };
 }
+
+async function startFixtureSession(t, root, configPath, args) {
+  const child = spawn(process.execPath, [join(root, 'tools', 'start-dev.mjs'), configPath, ...args], {
+    cwd: tmpdir(),
+    env: { ...process.env, PATH: join(root, 'bin'), CHROMIUM_BIN: '', FOUNDRY_WORLD: '',
+      FOUNDRY_PORT: String(await unusedPort()), CHROMIUM_DEBUG_PORT: String(await unusedPort()),
+      FOUNDRY_DATA_PATH: 'data', FOUNDRY_ADMIN_PASSWORD: '' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(() => { if (child.exitCode === null) child.kill('SIGTERM'); });
+  let output = '';
+  child.stdout.on('data', data => { output += data; });
+  child.stderr.on('data', data => { output += data; });
+  const exited = new Promise(resolve => child.once('exit', code => resolve(code)));
+  const deadline = Date.now() + 10000;
+  while (!output.includes('World ready:') && child.exitCode === null && Date.now() < deadline) await delay(50);
+  assert.match(output, /World ready:/);
+  return {
+    child,
+    get output() { return output; },
+    async stop() {
+      if (child.exitCode === null) child.kill('SIGTERM');
+      return exited;
+    },
+  };
+}
+
+test('a clean startup is recorded with automatic join and incomplete without it', { timeout: 30000 }, async t => {
+  const { root, configPath } = await sessionFixture(t, 'system', '14.368');
+  await writeFile(join(root, 'no-startup-error'), '');
+  const joined = await startFixtureSession(t, root, configPath, ['--join']);
+  const statePath = join(root, '.dev', 'start-dev.json');
+  assert.deepEqual((await readState(statePath)).startup, { complete: true, errors: [] });
+  assert.equal(await joined.stop(), 0, joined.output);
+  const unjoined = await startFixtureSession(t, root, configPath, []);
+  const state = await readState(statePath);
+  assert.equal(state.joined, null);
+  assert.deepEqual(state.startup, { complete: false, errors: [] });
+  assert.equal(await unjoined.stop(), 0, unjoined.output);
+});
+
+test('startup errors are recorded up to readiness, reload leaves them, and restart replaces or keeps them', { timeout: 30000 }, async t => {
+  const { root, configPath } = await sessionFixture(t, 'system', '14.368');
+  const statePath = join(root, '.dev', 'start-dev.json');
+  const options = { cwd: tmpdir(), env: { ...process.env, PATH: join(root, 'bin') } };
+  const run = (...args) => runNode([join(root, 'tools', 'start-dev.mjs'), configPath, ...args], options);
+  await writeFile(join(root, 'ready-error'), 'just before ready');
+  const session = await startFixtureSession(t, root, configPath, ['--watch', '--join']);
+  const initial = await readState(statePath);
+  assert.deepEqual(initial.startup, { complete: true, errors: ['x', 'just before ready'] });
+  const status = await run('status');
+  assert.equal(status.code, 0, status.stderr);
+  assert.deepEqual(JSON.parse(status.stdout).startup, initial.startup);
+  // Errors during reload stay in the log and do not change the record.
+  await writeFile(join(root, 'reload-error'), 'reload error');
+  const reloaded = await run('reload');
+  assert.equal(reloaded.code, 0, reloaded.stderr);
+  const deadline = Date.now() + 5000;
+  while (!session.output.includes('[browser] reload error') && Date.now() < deadline) await delay(50);
+  assert.match(session.output, /\[browser\] reload error/);
+  assert.deepEqual((await readState(statePath)).startup, initial.startup);
+  // A successful restart starts a new window and replaces the record.
+  await writeFile(join(root, 'join-error'), 'restart error');
+  const restarted = await run('restart-world');
+  assert.equal(restarted.code, 0, restarted.stderr);
+  const afterRestart = await readState(statePath);
+  assert.equal(afterRestart.ready, true);
+  assert.deepEqual(afterRestart.startup, { complete: true, errors: ['restart error'] });
+  // A refused restart leaves the previous record unchanged.
+  await writeFile(join(root, 'refuse-shutdown'), '');
+  await writeFile(join(root, 'join-error'), 'refused error');
+  const refused = await run('restart-world');
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /Only a GM can restart the world/);
+  const afterRefusal = await readState(statePath);
+  assert.equal(afterRefusal.ready, true);
+  assert.equal(afterRefusal.joined, 'Gamemaster');
+  assert.deepEqual(afterRefusal.startup, { complete: true, errors: ['restart error'] });
+  await rm(join(root, 'refuse-shutdown'));
+  assert.equal(await session.stop(), 0, session.output);
+});
+
+test('a startup error delivered after readiness is still included', { timeout: 30000 }, async t => {
+  const { root, configPath } = await sessionFixture(t, 'system', '14.368');
+  await writeFile(join(root, 'no-startup-error'), '');
+  await writeFile(join(root, 'barrier-error'), 'delayed error');
+  const session = await startFixtureSession(t, root, configPath, ['--join']);
+  assert.deepEqual((await readState(join(root, '.dev', 'start-dev.json'))).startup, { complete: true, errors: ['delayed error'] });
+  assert.equal(await session.stop(), 0, session.output);
+});
+
+test('a lost browser connection during startup makes the record incomplete', { timeout: 30000 }, async t => {
+  const { root, configPath } = await sessionFixture(t, 'system', '14.368');
+  await writeFile(join(root, 'drop-on-enable'), '');
+  const session = await startFixtureSession(t, root, configPath, ['--join']);
+  const { startup } = await readState(join(root, '.dev', 'start-dev.json'));
+  assert.equal(startup.complete, false);
+  assert.ok(startup.errors.includes('x'), JSON.stringify(startup));
+  assert.equal(await session.stop(), 0, session.output);
+});
+
+test('a new session replaces the startup record', { timeout: 30000 }, async t => {
+  const { root, configPath } = await sessionFixture(t, 'system', '14.368');
+  const statePath = join(root, '.dev', 'start-dev.json');
+  await writeFile(join(root, 'startup-error'), 'first session');
+  const first = await startFixtureSession(t, root, configPath, ['--join']);
+  assert.deepEqual((await readState(statePath)).startup, { complete: true, errors: ['first session'] });
+  assert.equal(await first.stop(), 0, first.output);
+  await writeFile(join(root, 'startup-error'), 'second session');
+  const second = await startFixtureSession(t, root, configPath, ['--join']);
+  assert.deepEqual((await readState(statePath)).startup, { complete: true, errors: ['second session'] });
+  assert.equal(await second.stop(), 0, second.output);
+});
 
 for (const [packageType, foundryVersion] of [['system', '14.368'], ['module', '14.368'], ['system', '13.351'], ['module', '13.351']]) test(`Foundry ${foundryVersion}: a session of a ${packageType} builds, creates/reuses a world, watches, and cleans up`, { timeout: 30000 }, async t => {
   const { root, configPath } = await sessionFixture(t, packageType, foundryVersion);
@@ -230,6 +423,7 @@ for (const [packageType, foundryVersion] of [['system', '14.368'], ['module', '1
     assert.equal(state.world, 'example-world');
     assert.equal(state.watch, run === 0);
     assert.equal(state.joined, run === 0 ? 'Gamemaster' : null);
+    assert.deepEqual(state.startup, { complete: run === 0, errors: ['x'] });
     // Under --watch, the watcher's first build may still be running.
     assert.ok(state.build.ok === true || (run === 0 && state.build.ok === null), JSON.stringify(state.build));
     assert.match(state.base, /^http:\/\/127\.0\.0\.1:\d+$/);
@@ -254,6 +448,7 @@ for (const [packageType, foundryVersion] of [['system', '14.368'], ['module', '1
       const built = await readState(join(root, '.dev', 'start-dev.json'));
       assert.equal(built.build.ok, true);
       assert.ok(Date.parse(built.build.at) >= Date.parse(built.build.started));
+      assert.deepEqual(built.startup, { complete: true, errors: ['x'] });
       // A failed rebuild is reported, and the tab is not reloaded. The edit comes
       // after the default wait, as if the watcher were slow, so this needs watchReady.wait.
       const slowConfig = join(root, 'slow-config.json');
@@ -281,12 +476,14 @@ for (const [packageType, foundryVersion] of [['system', '14.368'], ['module', '1
       const untouched = await sessionState();
       assert.equal(untouched.ready, true);
       assert.equal(untouched.joined, 'Gamemaster');
+      assert.deepEqual(untouched.startup, beforeRestart.startup);
       await writeFile(join(root, 'broken-pack'), '');
       const brokenRestart = await runNode(restartArgs, statusOptions);
       assert.equal(brokenRestart.code, 1);
       assert.match(brokenRestart.stderr, /Build failed; the world stays in Setup\..*\nInvalid pack/);
       const broken = await sessionState();
       assert.equal(broken.ready, false);
+      assert.equal(broken.startup, null);
       assert.equal(broken.build.ok, false);
       assert.equal(broken.build.error, 'Invalid pack');
       assert.equal(broken.groups.length, 2);
@@ -299,6 +496,7 @@ for (const [packageType, foundryVersion] of [['system', '14.368'], ['module', '1
       assert.equal(after.pid, child.pid);
       assert.equal(after.ready, true);
       assert.equal(after.joined, 'Gamemaster');
+      assert.deepEqual(after.startup, { complete: true, errors: [] });
       assert.ok(Date.parse(after.build.started) > Date.parse(broken.build.at));
       // The server and the browser keep running; only the watcher is new.
       assert.deepEqual(after.groups.slice(0, 2), beforeRestart.groups.slice(0, 2));
@@ -1031,11 +1229,74 @@ test('browser errors are recognized and formatted', () => {
   assert.ok(browserLines('a'.repeat(5000)).length < 2100);
 });
 
+test('startup recorder keeps errors in order, marks cut messages, caps them, and reports completeness', async () => {
+  const recorder = startupRecorder({ length: 10, limit: 3 });
+  let barriers = 0;
+  const roundTrip = async () => {
+    barriers++;
+    recorder.record('during barrier');
+  };
+  recorder.setBarrier(roundTrip);
+  recorder.begin();
+  recorder.record('a'.repeat(12));
+  recorder.record('second');
+  recorder.record('third');
+  recorder.lost();
+  assert.deepEqual(await recorder.finish({ complete: true }), {
+    complete: false,
+    errors: ['aaaaaaaaa…', 'second', 'third', '… 1 more error was left out.'],
+  });
+  assert.equal(barriers, 1);
+  assert.equal(recorder.active, false);
+  assert.equal(await recorder.finish(), null);
+  recorder.record('ignored');
+  recorder.begin();
+  const empty = async () => {};
+  recorder.setBarrier(empty);
+  assert.deepEqual(await recorder.finish({ complete: false }), { complete: false, errors: [] });
+  // Without a live connection a new window is incomplete, not clean.
+  recorder.clearBarrier(empty);
+  recorder.begin();
+  assert.deepEqual(await recorder.finish(), { complete: false, errors: [] });
+  // The default limit keeps messages within 2000 characters and marks a cut.
+  const full = startupRecorder();
+  full.setBarrier(async () => {});
+  full.begin();
+  full.record(`one\n${'a'.repeat(2500)}`);
+  const [long] = (await full.finish()).errors;
+  assert.equal(long, `one\n${'a'.repeat(1995)}…`);
+  assert.equal(long.length, 2000);
+});
+
+test('startup recorder ignores replays when a new window starts disconnected', async () => {
+  const recorder = startupRecorder();
+  recorder.begin();
+  recorder.record('pre-restart replay');
+  let open;
+  const gate = new Promise(resolve => { open = resolve; });
+  const roundTrip = async () => { await gate; };
+  recorder.setBarrier(roundTrip);
+  recorder.resume(roundTrip);
+  recorder.record('replay before barrier');
+  open();
+  await delay(0);
+  recorder.record('after reconnect');
+  assert.deepEqual(await recorder.finish(), { complete: false, errors: ['after reconnect'] });
+  // An initial window has no connection yet and records its replayed startup.
+  const initial = startupRecorder();
+  initial.begin({ initial: true });
+  initial.record('page startup');
+  initial.setBarrier(async () => {});
+  assert.deepEqual(await initial.finish(), { complete: true, errors: ['page startup'] });
+});
+
 test('browser log follows the tab, reconnects without repeating messages, and stops when aborted', async t => {
   const { debugPort, base, methods, sockets } = await cdpFixture(t, undefined, true);
   const printed = [];
   const controller = new AbortController();
-  const following = followBrowser(debugPort, base, controller.signal, { print: line => printed.push(line), interval: 10 });
+  const recorder = startupRecorder();
+  recorder.begin({ initial: true });
+  const following = followBrowser(debugPort, base, controller.signal, { print: line => printed.push(line), interval: 10, capture: recorder });
   async function until(check) {
     for (let i = 0; i < 200 && !check(); i++) await delay(10);
     assert.ok(check(), JSON.stringify({ methods, printed }));
@@ -1055,6 +1316,37 @@ test('browser log follows the tab, reconnects without repeating messages, and st
   send('second', 2);
   await until(() => printed.length === 2);
   assert.deepEqual(printed, ['[browser] first', '[browser] second']);
+  assert.deepEqual(await recorder.finish(), { complete: false, errors: ['first', 'second'] });
+  controller.abort();
+  await following;
+});
+
+test('replayed errors are skipped without dropping repeated occurrences at the same timestamp', async t => {
+  const { debugPort, base, methods, sockets } = await cdpFixture(t, undefined, true);
+  const printed = [];
+  const controller = new AbortController();
+  const recorder = startupRecorder();
+  recorder.begin({ initial: true });
+  const following = followBrowser(debugPort, base, controller.signal, { print: line => printed.push(line), interval: 10, capture: recorder });
+  async function until(check) {
+    for (let i = 0; i < 200 && !check(); i++) await delay(10);
+    assert.ok(check(), JSON.stringify({ methods, printed }));
+  }
+  function send(text, timestamp) {
+    const event = Buffer.from(JSON.stringify({ method: 'Log.entryAdded', params: { entry: { level: 'error', text, timestamp } } }));
+    for (const socket of sockets) socket.write(Buffer.concat([Buffer.from([129, event.length]), event]));
+  }
+  await until(() => methods.length === 2);
+  send('repeat', 1);
+  await until(() => printed.length === 1);
+  for (const socket of sockets) socket.destroy();
+  await until(() => methods.length === 4);
+  send('repeat', 1); // Replayed occurrence.
+  send('repeat', 1); // Two new occurrences with the same message and timestamp.
+  send('repeat', 1);
+  await until(() => printed.length === 3);
+  assert.deepEqual(printed, ['[browser] repeat', '[browser] repeat', '[browser] repeat']);
+  assert.deepEqual(await recorder.finish(), { complete: false, errors: ['repeat', 'repeat', 'repeat'] });
   controller.abort();
   await following;
 });

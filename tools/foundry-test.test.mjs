@@ -592,3 +592,98 @@ test('a suite without a default export function is reported', bundling, async t 
   assert.equal(code, 1);
   assert.match(stderr, /no default export function/);
 });
+
+test('startup errors are reported apart from passing suites and do not change the exit code', bundling, async t => {
+  const { run, save, config } = await project(t, { suites: { smoke: passing, rolls: passing } });
+  await save({ startup: { complete: true, errors: ['startup failed', 'second startup'] } });
+  const json = await run('--json');
+  assert.equal(json.code, 0);
+  assert.equal(json.stderr, '');
+  const report = JSON.parse(json.stdout);
+  assert.deepEqual(report.startup, { status: 'errors', errors: ['startup failed', 'second startup'] });
+  assert.deepEqual(report.suites.map(({ status }) => status), ['passed', 'passed']);
+  const text = await run();
+  assert.equal(text.code, 0);
+  assert.equal((text.stdout + text.stderr).match(/^Startup:/gm)?.length, 1);
+  assert.match(text.stderr, /Startup: errors \(2\)\.\n {2}error: startup failed\n {2}error: second startup/);
+  assert.match(text.stdout, /PASSED smoke/);
+  assert.match(text.stdout, /PASSED rolls/);
+  // allowedErrors applies to suites only.
+  config.test.allowedErrors = ['.'];
+  const allowed = await run('--json');
+  assert.equal(allowed.code, 0);
+  assert.deepEqual(JSON.parse(allowed.stdout).startup, { status: 'errors', errors: ['startup failed', 'second startup'] });
+});
+
+test('startup report distinguishes clean, incomplete and unknown records', bundling, async t => {
+  const { run, save } = await project(t, { suites: { passing } });
+  const report = async () => JSON.parse((await run('--json')).stdout).startup;
+  await save({ startup: { complete: true, errors: [] } });
+  assert.deepEqual(await report(), { status: 'clean', errors: [] });
+  const clean = await run();
+  assert.equal(clean.code, 0);
+  assert.match(clean.stdout, /Startup: clean\./);
+  await save({ startup: { complete: false, errors: [] } });
+  assert.deepEqual(await report(), { status: 'incomplete', errors: [] });
+  const incompleteEmpty = await run();
+  assert.match(incompleteEmpty.stderr, /Startup: incomplete \(0 errors\)\./);
+  await save({ startup: { complete: false, errors: ['early'] } });
+  assert.deepEqual(await report(), { status: 'incomplete', errors: ['early'] });
+  const incomplete = await run();
+  assert.match(incomplete.stderr, /Startup: incomplete \(1 error\)\.\n {2}error: early/);
+  await save({ startup: null });
+  assert.deepEqual(await report(), { status: 'unknown', errors: [] });
+  await save({ startup: undefined });
+  assert.deepEqual(await report(), { status: 'unknown', errors: [] });
+  const unknown = await run();
+  assert.match(unknown.stderr, /Startup: unknown/);
+});
+
+test('start-dev test does not invent a startup report before reading a ready session', bundling, async t => {
+  const { run, save } = await project(t, { suites: { passing } });
+  const inspect = async (...args) => {
+    const { code, stdout, stderr } = await run('--json', ...args);
+    const report = JSON.parse(stdout);
+    assert.equal(report.startup, null);
+    assert.doesNotMatch(stdout + stderr, /^Startup:/m);
+    return code;
+  };
+  assert.equal(await inspect('--suite=other'), 1);
+  await save({ ready: false });
+  assert.equal(await inspect('--suite=passing'), 1);
+  await save({ pid: 2 ** 30 });
+  assert.equal(await inspect('--suite=passing'), 2);
+  const text = await run();
+  assert.equal(text.code, 2);
+  assert.doesNotMatch(text.stdout + text.stderr, /^Startup:/m);
+});
+
+test('startup omission notes are not counted as errors in text', bundling, async t => {
+  const { run, save } = await project(t, { suites: { passing } });
+  const errors = [...Array.from({ length: 100 }, (_, index) => `startup ${index}`), '… 10 more errors were left out.'];
+  await save({ startup: { complete: true, errors } });
+  const text = await run();
+  assert.equal(text.code, 0);
+  assert.match(text.stderr, /Startup: errors \(100\)\./);
+  assert.match(text.stderr, /^ {2}… 10 more errors were left out\.$/m);
+  assert.doesNotMatch(text.stderr, /error: … 10 more/);
+  const report = JSON.parse((await run('--json')).stdout);
+  assert.equal(report.startup.status, 'errors');
+  assert.equal(report.startup.errors.length, 101);
+});
+
+test('startup errors stay separate from errors during a suite', bundling, async t => {
+  const { run, save } = await project(t, { suites: {
+    first: passing,
+    second: 'export default ({ check }) => { page.console.error("during suite"); check("ok", true); };',
+  } });
+  await save({ startup: { complete: true, errors: ['before ready'] } });
+  const { code, stdout } = await run('--json');
+  assert.equal(code, 1);
+  const report = JSON.parse(stdout);
+  assert.deepEqual(report.startup, { status: 'errors', errors: ['before ready'] });
+  assert.equal(report.suites[0].status, 'passed');
+  assert.equal(report.suites[1].status, 'failed');
+  assert.ok(report.suites[1].errors.some(error => /during suite/.test(error)));
+  assert.ok(report.suites[1].errors.every(error => !/before ready/.test(error)));
+});

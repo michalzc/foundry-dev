@@ -80,6 +80,33 @@ async function evaluateSuite(state, source, options, signal) {
   }
 }
 
+const OMITTED = /^… \d+ more errors? (?:was|were) left out\.$/;
+
+export function startupReport(record) {
+  if (!record || typeof record !== 'object' || typeof record.complete !== 'boolean' || !Array.isArray(record.errors)) {
+    return { status: 'unknown', errors: [] };
+  }
+  const errors = record.errors.filter(error => typeof error === 'string');
+  const recorded = errors.filter(error => !OMITTED.test(error));
+  const status = !record.complete ? 'incomplete' : recorded.length ? 'errors' : 'clean';
+  return { status, errors };
+}
+
+function printStartup({ status, errors }) {
+  if (status === 'clean') {
+    console.log('Startup: clean.');
+    return;
+  }
+  if (status === 'unknown') {
+    console.error('Startup: unknown (no startup record in the state file).');
+    return;
+  }
+  const count = errors.filter(error => !OMITTED.test(error)).length;
+  const label = status === 'errors' ? String(count) : `${count} error${count === 1 ? '' : 's'}`;
+  console.error(`Startup: ${status} (${label}).`);
+  for (const error of errors) console.error(OMITTED.test(error) ? `  ${error}` : `  error: ${error}`);
+}
+
 function contextLine({ section, applications }) {
   const open = applications.map(({ name, tabs }) => {
     const active = Object.entries(tabs).map(([group, tab]) => `${group}=${tab}`).join(', ');
@@ -112,7 +139,7 @@ function printSuite(entry, verbose) {
 export async function testSession(config, root, file, args) {
   // Read first, so a mistyped argument is still reported as JSON.
   const json = args.includes('--json');
-  const report = { suites: [] };
+  const report = { suites: [], startup: null };
   const controller = new AbortController();
   const interrupt = () => controller.abort(new Error('Interrupted.'));
   process.on('SIGINT', interrupt);
@@ -130,6 +157,8 @@ export async function testSession(config, root, file, args) {
       throw new Error(notRunning(state, file));
     }
     if (state.ready !== true) throw new Error('start-dev is not ready. See start-dev status.');
+    report.startup = startupReport(state.startup);
+    if (!json) printStartup(report.startup);
     // runSuite also refuses a tab that is in another world than the session's.
     const allowedWorlds = config.test.allowedWorlds ?? null;
     if (allowedWorlds && !allowedWorlds.includes(state.world)) {

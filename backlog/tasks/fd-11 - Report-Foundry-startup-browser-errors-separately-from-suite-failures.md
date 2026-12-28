@@ -1,13 +1,16 @@
 ---
 id: FD-11
 title: Report Foundry startup browser errors separately from suite failures
-status: To Do
-assignee: []
+status: Done
+assignee:
+  - '@claude'
 created_date: '2026-12-27T17:49:52Z'
-updated_date: '2026-12-28T01:45:56Z'
+updated_date: '2026-12-28T11:55:38Z'
 field_updated_at:
+  status: '2026-12-28T11:46:28.344Z'
+  assignee: '2026-12-28T11:35:19.644Z'
   labels: '2026-12-28T01:45:56.576Z'
-  content: '2026-12-28T01:45:56.576Z'
+  content: '2026-12-28T11:55:38.396Z'
 labels:
   - ready-for-agent
 milestone: m-0
@@ -16,12 +19,26 @@ references:
   - tools/start-dev.mjs
   - tools/foundry-test.mjs
   - tools/foundry-test-page.mjs
+modified_files:
+  - tools/start-dev.mjs
+  - tools/start-dev.test.mjs
+  - tools/foundry-test.mjs
+  - tools/foundry-test.test.mjs
+  - README.md
+  - docs/live-verification.md
 priority: high
 type: enhancement
 ordinal: 11000
 workflow_history:
   - at: '2026-12-27T17:49:53Z'
     status: To Do
+  - at: '2026-12-28T11:35:19Z'
+    from: To Do
+    status: In Progress
+  - at: '2026-12-28T11:46:28Z'
+    from: In Progress
+    status: Done
+    checked: {ac: [1, 2, 3, 4, 5, 6, 7, 8]}
 ---
 
 ## Description
@@ -34,15 +51,33 @@ During MYTH-101 verification on 2026-12-27, headless Foundry 14.371 logged a Rel
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Once the session is ready, its state file, and so `start-dev status`, has the console errors, uncaught exceptions and unhandled rejections of the capture window, from the start of the browser to `World ready:`.
-- [ ] #2 `start-dev test` reports startup errors apart from suite results, in text and JSON, even when all suites pass, and once per run regardless of the number of suites.
-- [ ] #3 The report distinguishes a clean startup, one with errors, an incomplete capture (no automatic join, or the connection to the tab was lost) and an unknown one (no record in the state file).
-- [ ] #4 Original messages are preserved up to 2000 characters, and a message that was cut is marked. An error logged just before `game.ready` is included, and a replayed message is not recorded twice.
-- [ ] #5 Startup errors change neither the exit code nor any suite result, and `allowedErrors` does not hide them. Errors during a suite keep their existing attribution.
-- [ ] #6 A new session and a successful `restart-world` replace the record. `reload` and a refused restart leave it unchanged.
-- [ ] #7 Automated tests cover clean startup, startup errors followed by passing suites, a distinct failure during a suite, an incomplete capture, a missing record and `restart-world`, without a licensed Foundry installation.
-- [ ] #8 README.md explains the capture window, the state file field, how to read the report, and that startup errors do not affect the exit status or `allowedErrors`. The live verification guide points to the report.
+- [x] #1 Once the session is ready, its state file, and so `start-dev status`, has the console errors, uncaught exceptions and unhandled rejections of the capture window, from the start of the browser to `World ready:`.
+- [x] #2 `start-dev test` reports startup errors apart from suite results, in text and JSON, even when all suites pass, and once per run regardless of the number of suites.
+- [x] #3 The report distinguishes a clean startup, one with errors, an incomplete capture (no automatic join, or the connection to the tab was lost) and an unknown one (no record in the state file).
+- [x] #4 Original messages are preserved up to 2000 characters, and a message that was cut is marked. An error logged just before `game.ready` is included, and a replayed message is not recorded twice.
+- [x] #5 Startup errors change neither the exit code nor any suite result, and `allowedErrors` does not hide them. Errors during a suite keep their existing attribution.
+- [x] #6 A new session and a successful `restart-world` replace the record. `reload` and a refused restart leave it unchanged.
+- [x] #7 Automated tests cover clean startup, startup errors followed by passing suites, a distinct failure during a suite, an incomplete capture, a missing record and `restart-world`, without a licensed Foundry installation.
+- [x] #8 README.md explains the capture window, the state file field, how to read the report, and that startup errors do not affect the exit status or `allowedErrors`. The live verification guide points to the report.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Add startup error capture to followBrowser (2000-char formatting, replay dedup, connection-loss completeness) and publish `startup` in the state file when ready.
+2. Reset/capture startup around `restart-world`, preserving the previous record on refused restarts and ignoring `reload`.
+3. Report `startup` in `start-dev test` text and JSON without changing exit codes, suites, or `allowedErrors`.
+4. Add unit and session tests for clean/errors/incomplete/unknown/restart-world/reload and suite separation.
+5. Document the capture window, state field and report in README.md and docs/live-verification.md.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented startup capture in `followBrowser`/`startupRecorder`, published `startup` in the state file on readiness (including a flush barrier for late errors), reset it around `restart-world`, and reported it in `start-dev test` text and JSON. Added unit and mocked session tests for clean/error/incomplete/unknown, reload, restart, refused restart, late errors and replay deduplication; updated README and live verification docs.
+
+Review fixes: made the readiness barrier wait for the tab's reply instead of succeeding after a short timeout (regression test with a delayed startup error); kept capture open through watcher and control setup; marked restart windows incomplete and ignored replayed history until the new connection round trip when a restart begins disconnected; replaced timestamp-only replay filtering with per-connection replay counts so repeated occurrences at the same timestamp are kept; made startup messages fit 2000 characters total and stopped counting omission notes as errors.
+<!-- SECTION:NOTES:END -->
 
 ## Comments
 
@@ -101,3 +136,9 @@ Edge cases:
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Record Foundry tab startup errors (from browser start through World ready:, including restart windows) in the state file's `startup` field, exposed by `start-dev status` and reported once apart from suites by `start-dev test` in text and JSON. Captures mark truncation and error-count omissions, detect incomplete windows (no autoJoin, lost/unavailable follow connection), preserve replay deduplication and ordering while keeping repeated occurrences, leave exit codes/suites/allowedErrors untouched, and keep reload/refused-restart records unchanged. Documented the behavior and verified with `node --test tools/*.test.mjs` (117 tests passing).
+<!-- SECTION:FINAL_SUMMARY:END -->
