@@ -765,12 +765,13 @@ More in [Verifying a change in a running Foundry](docs/live-verification.md).
 
 ```sh
 nix fmt -- flake.nix lib/*.nix nix/*/*.nix tests/*.nix templates/project/flake.nix
+nix flake check --all-systems --no-build --store 'dummy://?read-only=false'
 nix flake check
-nix flake check --all-systems --no-build
 ```
 
-The last command evaluates the outputs for the platforms the first check skips.
-GitHub runs both checks on pull requests and on pushes to `master`.
+The first check evaluates the outputs for every platform, including those the last one
+skips. Its empty in-memory store matches a fresh CI runner, where paths left by
+earlier runs cannot hide a failure. GitHub runs both checks on pull requests and on pushes to `master`.
 
 Checks package synthetic archives using both supported layouts (`main.js` and
 `resources/app/main.js`) with Node.js 22 and 24. They exercise default data
