@@ -451,9 +451,10 @@ esbuild, which comes with this flake, bundles each suite with its imports in mem
 Before loading a suite, the runner requires a ready session, exactly one tab on `/game`,
 the session's world, the configured system (and active module), the pinned Foundry
 generation, and the `role`. After it, even if it failed, the runner compares the world with
-its state before: the ids of the documents in `collections`, open windows (after
-waiting up to three seconds for them to close), and the values of `settings`. It only
-reports what is left over, missing or changed. Changes to other settings go unnoticed.
+its state before: the ids of the documents in `collections`, open windows (both
+ApplicationV2 instances and legacy ApplicationV1 `ui.windows`, after waiting up to three
+seconds for them to close), and the values of `settings`. It only reports what is left
+over, missing or changed. Changes to other settings go unnoticed.
 
 Suites run in the world the session uses, including one chosen with `FOUNDRY_WORLD`.
 To keep suites that write out of other worlds, list the eligible ones in `allowedWorlds`:
@@ -490,8 +491,8 @@ has a `context`, and `errorContexts` and `cleanupContexts` have one entry for ea
 ```
 
 `section` is `null` outside a [section](docs/live-verification.md#write-a-suite), and
-`applications` leaves out Foundry's permanent interface, such as the sidebar, and legacy
-ApplicationV1 windows, which are not listed. Without a section or an open window, a check has no
+`applications` leaves out Foundry's permanent interface, such as the sidebar; legacy
+ApplicationV1 windows are included. Without a section or an open window, a check has no
 `context`, and the entry in `errorContexts` is `null`. In `cleanupContexts` only a failed
 teardown task has a context; what is left over, missing or changed has `null`.
 

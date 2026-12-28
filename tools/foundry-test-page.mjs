@@ -19,6 +19,8 @@ export async function runSuite(options, page, load) {
   return page.navigator.locks.request('foundry-dev-test', { ifAvailable: true }, async lock => {
     if (!lock) return { refused: 'Another suite is still running in the Foundry tab. Wait for it to finish.' };
     const windows = foundry.applications.instances;
+    // Legacy ApplicationV1 windows live in a plain object keyed by app id.
+    const legacyWindows = page.ui?.windows ?? {};
     function snapshot() {
       const values = {};
       const documents = {};
@@ -51,6 +53,7 @@ export async function runSuite(options, page, load) {
     try { before = snapshot(); }
     catch (error) { return { refused: `Cannot record the world's state: ${error.message}` }; }
     const opened = new Set(windows.keys());
+    const openedLegacy = new Set(Object.keys(legacyWindows));
 
     let activeSection = null;
     // What a thrown error interrupted: the suite may close its windows before the error gets here.
@@ -78,14 +81,19 @@ export async function runSuite(options, page, load) {
     };
     function failureContext(section = activeSection) {
       const applications = [];
-      for (const [id, app] of windows) {
+      const add = (id, app, legacy = false) => {
         try {
           // Without the interface that is always there, such as the sidebar.
-          if ((opened.has(id) && !app.hasFrame) || isSidebarDirectory(id, app)) continue;
-          const tabs = Object.entries(app.tabGroups ?? {}).filter(([, tab]) => tab && typeof tab === 'string');
+          if ((!legacy && opened.has(id) && !app.hasFrame) || isSidebarDirectory(id, app)) return;
+          const groups = legacy
+            ? (app._tabs ?? []).map(({ group, active }, index) => [group || String(index), active])
+            : Object.entries(app.tabGroups ?? {});
+          const tabs = groups.filter(([, tab]) => tab && typeof tab === 'string');
           applications.push({ id: String(id), name: app.constructor.name, tabs: Object.fromEntries(tabs) });
         } catch { /* An unreadable window must not replace the failure. */ }
-      }
+      };
+      for (const [id, app] of windows) add(id, app);
+      for (const [id, app] of Object.entries(legacyWindows)) add(id, app, true);
       return section === null && !applications.length ? null : { section, applications };
     }
     const fail = (error, context = contextOf(error)) => {
@@ -167,7 +175,10 @@ export async function runSuite(options, page, load) {
         try { await task(); }
         catch (error) { leftOver(`teardown failed: ${text(error)}`, contextOf(error) ?? failureContext()); }
       }
-      const remaining = () => [...windows].filter(([id, app]) => !opened.has(id) && !isSidebarDirectory(id, app));
+      const remaining = () => [
+        ...[...windows].filter(([id, app]) => !opened.has(id) && !isSidebarDirectory(id, app)),
+        ...Object.entries(legacyWindows).filter(([id]) => !openedLegacy.has(id)),
+      ];
       const end = Date.now() + 3000;
       while (remaining().length && Date.now() < end) await wait(50);
       try {

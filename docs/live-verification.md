@@ -103,13 +103,15 @@ export default async ({ check, defer, until, skip, note }) => {
   unless it matches `development.test.allowedErrors`.
 - A failure is reported with its section, the open windows and their active tabs, as they
   were when it happened. In nested sections the innermost counts, and `teardown` stands
-  for the `defer` tasks. Run sections one after another, not in parallel. Legacy
-  ApplicationV1 windows are not listed.
+  for the `defer` tasks. Run sections one after another, not in parallel. Both
+  ApplicationV2 instances and legacy ApplicationV1 `ui.windows` are listed.
 - An error that leaves the suite outside a section is recorded after the suite's own
   `finally` blocks. Use a section, or `defer`, to keep the windows it closes in the report.
 - Afterwards the runner compares the ids of world documents, scene tokens (or only
-  the configured `collections`) and open windows, and the values of the configured settings, with those before. It reports differences and
-  never repairs them. Edits to existing documents are not detected.
+  the configured `collections`), open windows (ApplicationV2 instances and legacy
+  ApplicationV1 `ui.windows`), and the values of the configured settings, with those
+  before. It reports differences and never repairs them. Edits to existing documents are
+  not detected.
 - A failed suite doesn't stop the later ones. Pass `--fail-fast` to stop after it, e.g. to
   inspect what it left over before anything else writes to the world.
 - Suites run in the joined tab. Keep it idle, and other users offline: what they
