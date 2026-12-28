@@ -15,13 +15,16 @@ Keep it in sync with any change to arguments, defaults, env vars or behaviour.
 ## Commands
 
 ```sh
+nix flake check --all-systems --no-build --store 'dummy://?read-only=false'   # evaluate every platform; run this first
 nix flake check                                        # all checks (Nix integration + Node tests)
-nix flake check --all-systems --no-build               # evaluate the other platforms, which the line above skips
 nix build .#checks.x86_64-linux.foundry-14             # one check (see names at the end of tests/default.nix)
 node --test tools/*.test.mjs                           # runtime tests only
 node --test --test-name-pattern='<regex>' tools/start-dev.test.mjs   # single test
 nix fmt -- flake.nix lib/*.nix nix/*/*.nix tests/*.nix templates/project/flake.nix
 ```
+
+The first command evaluates in an empty in-memory store, like the fresh CI runner.
+Without `--store`, paths left by earlier runs can hide a failure that CI will hit.
 
 `nix flake check` sees only files tracked by Git: stage new files with `git add` first.
 Runtime tests run from a copy of `tools/`; pass external fixture paths to them through
@@ -32,75 +35,30 @@ or `nix log .#checks.x86_64-linux.<name>`.
 Checks never need a licensed Foundry archive or a running server. GitHub runs
 both `nix flake check` commands on pull requests and `master`. For changes only
 in `tools/` or docs, `node --test tools/*.test.mjs` is enough locally; changes to
-Nix files (`flake.nix`, `lib/`, `nix/`, `templates/`, `tests/`) also need
-`nix flake check`, and run `nix fmt` on changed Nix files.
+Nix files (`flake.nix`, `lib/`, `nix/`, `templates/`, `tests/`) also need both
+`nix flake check` commands, and run `nix fmt` on changed Nix files.
 
 ## Architecture
 
-- `flake.nix`: exports `lib.mkFoundryEnvironment`, `lib.foundryArchives`,
-  `packages.<system>.backlog-md`, `formatter`, `devShells`, `checks` (from
-  `tests/`), and `templates.default` (`templates/project/`).
-- `nix/backlog-md/`: the Backlog.md release executable, for this shell and for
-  consumers. `nix run .#backlog-md.updateScript` rewrites its `sources.json`.
-- `lib/foundry-archives.nix`: version and hash presets, keyed by exact version,
-  for the factory's `foundry` argument. No default version and no archives.
-- `lib/mk-foundry-environment.nix`: the factory. It builds:
-  - `package` via `nix/foundryvtt/default.nix`: a `requireFile` derivation
-    that unzips `FoundryVTT-<version>.zip` from the store and wraps the entry
-    point (`main.js` for v13 layout or `resources/app/main.js` for v14) as
-    `foundryvtt-<major>`.
-  - `launcher` (`start-foundry`): a bash `writeShellApplication` that resolves
-    the data path (Git root `foundryvtt-data` or `FOUNDRY_DATA_PATH`), validates
-    the port, and execs Foundry with forwarded args.
-  - `devShell`: its shellHook exports `FOUNDRY_APP_PATH` and maintains the
-    `foundryvtt-api` symlink at the Git root, plus `foundryvtt-api.md` (a link
-    to `docs/foundry-sources.md`) and `foundry-dev-docs` (a link to `README.md`
-    and `docs/` without `agents/` and `adr/`), then appends the user `shellHook`.
-  - With `development` set: validates it with `assertMsg` (slugs, command
-    lists, ports), serialises it plus `foundryVersion`, `foundryLauncher` and
-    `git` paths to a JSON config file, and wraps
-    `node tools/start-dev.mjs <config.json> "$@"` as `start-dev`
-    (`devLauncher`, with `passthru.config`/`configFile`). The scripts run from
-    `tools`, a store directory with the non-test `tools/*.mjs`.
-  - `packsInUse` (`foundry-packs-in-use`): wraps `tools/packs-in-use.mjs`, in the
-    shell and in `start-dev`'s PATH.
-- `tools/start-dev.mjs`: the one-command dev session in plain Node (no npm
-  dependencies). `main(config, args)` builds the project, links the output into
-  `Data/systems|modules/<id>`, starts `start-foundry` and Chromium in their own
-  process groups, creates or launches the world through Foundry's HTTP API
-  (request shape differs per generation, see `SUPPORTED_GENERATIONS` /
-  `createWorldRequest`), and for modules activates the module and its
-  dependencies in the browser over the Chrome DevTools Protocol
-  (`browserCall`, `enableBrowserModule`). `start-dev restart-world` asks the
-  running session to restart its world through a Unix socket (`controlServer`,
-  `controlRequest`). `followBrowser` prints the tab's errors as `[browser]`
-  lines. Helpers are exported for the tests.
-- `tools/foundry-test.mjs`: `start-dev test`. Bundles the project's suites with
-  esbuild, finds the session and its `/game` tab, and reports. `runSuite` in
-  `tools/foundry-test-page.mjs` is serialized into the tab, so it must stay
-  self-contained: it refuses a wrong session, runs the suite and its teardown,
-  and compares the world before and after.
+Files that need more explanation have it in their header comment. Keep it there.
+
+- `flake.nix`: the exported factory, archive presets, packages, checks and template.
+- `lib/mk-foundry-environment.nix`: the factory consumers call.
+- `lib/foundry-archives.nix`: version and hash presets for its `foundry` argument.
+- `nix/foundryvtt/`: the package built from the consumer's licensed ZIP.
+- `nix/backlog-md/`: the Backlog.md executable. `nix run .#backlog-md.updateScript`
+  updates it.
+- `templates/project/`: what `nix flake init` copies.
+- `tools/start-dev.mjs`: the `start-dev` session, in plain Node without npm
+  dependencies.
+- `tools/foundry-test.mjs`, `tools/foundry-test-page.mjs`: `start-dev test`, and the
+  part of it that runs inside the Foundry tab.
+- `tools/packs-in-use.mjs`: `foundry-packs-in-use`.
+- `tools/*.test.mjs`, `tools/fixtures/`: runtime tests and their fake executables.
+- `tests/default.nix`: the Nix checks.
 - `docs/`: guides linked into consuming projects, except `docs/agents/` and
-  `docs/adr/`, which are for this repository only. `docs/examples/verify-build.mjs`
-  is the isolated build verification example documented in `README.md`. Check
-  references in `foundry-14-notes.md` against the sources before changing its
-  stated version.
-- `tools/start-dev.test.mjs`: `node:test` suite using fake executables, a mock
-  Foundry HTTP server and a mock CDP endpoint. `tools/fixtures/` holds the fake
-  npm, start-foundry and Chromium scripts plus their shared WebSocket helper;
-  the Chromium fixture's header lists the control files that trigger startup
-  errors, reloads and disconnects.
-- `tests/default.nix`: Nix checks. Those that run the launchers swap the
-  licensed package for a synthetic ZIP fixture and replace store paths in
-  generated scripts while stripping their string context (`replace` /
-  `replaceDependency`), so the `requireFile` archive is never realised.
-  `development-config` asserts invalid configs are rejected through
-  `builtins.tryEval`. `project-template` evaluates
-  `templates/project/flake.nix` with this flake's `lib`, and
-  `foundry-archives` evaluates preset overrides and inline declarations; both
-  only evaluate, so they must not depend on the package they inspect.
-  `backlog-md` uses no fixture: it runs the real executable in a scratch Git
-  repository.
+  `docs/adr/`. Check references in `foundry-14-notes.md` against the sources before
+  changing its stated version.
 
 ## Conventions
 
@@ -118,6 +76,7 @@ Nix files (`flake.nix`, `lib/`, `nix/`, `templates/`, `tests/`) also need
   output, validate destinations before writing, and do not assume a project script
   honours a new option.
 - A new `start-dev` feature needs tests and a README update.
+- Reviews apply `CODING_STANDARDS.md`.
 
 ## Agent skills
 
@@ -131,7 +90,7 @@ The five default roles, each label named after its role. See `docs/agents/triage
 
 ### Domain docs
 
-Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+Single-context: `GLOSSARY.md` and `docs/adr/`, each created when first needed. See `docs/agents/domain.md`.
 
 <!-- BACKLOG.MD GUIDELINES START -->
 <!-- backlog.md-instructions-version: 2.0.0 -->

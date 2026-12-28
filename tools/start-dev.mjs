@@ -1,3 +1,11 @@
+// The one-command development session. `main` builds the project, links its output into
+// the Foundry data directory and starts Foundry and Chromium in their own process
+// groups. It creates and launches the world through Foundry's HTTP API, whose requests
+// differ per generation, and drives the tab over the Chrome DevTools Protocol.
+// Other `start-dev` commands find the session through its state file, and
+// `restart-world` asks it to act through a Unix socket.
+// Helpers are exported for the tests and `foundry-test.mjs`.
+
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';

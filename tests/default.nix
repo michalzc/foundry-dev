@@ -1,3 +1,8 @@
+# The Nix checks. None may depend on the licensed archive, which `requireFile` cannot
+# fetch. Checks that run the launchers build a synthetic ZIP instead and swap store
+# paths in the generated scripts, dropping their string context (`replace`,
+# `replaceDependency`). The others only evaluate: keep the packages they inspect out of
+# their derivations.
 {
   pkgs,
   system,

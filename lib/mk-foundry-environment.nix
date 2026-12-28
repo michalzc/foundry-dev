@@ -1,3 +1,6 @@
+# The factory: builds a project's Foundry package, launchers and development shell.
+# `development` is validated here and serialised to a JSON file, the only
+# configuration `tools/start-dev.mjs` gets.
 { nixpkgs }:
 {
   system,
