@@ -71,6 +71,11 @@ anything:
 - Report the date, Foundry version, world, browser mode, what you observed, and what
   you did not check.
 
+## Check a build in isolation
+
+To compile code and compendia while a world runs without changing its live output, use the
+[build verification example](examples/verify-build.mjs) described in the README.
+
 ## Write a suite
 
 `start-dev test` runs the suites configured in `development.test`. A suite is a

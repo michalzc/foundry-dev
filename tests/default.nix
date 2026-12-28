@@ -157,7 +157,9 @@ let
         grep -q "Finding things in Foundry's sources" "$root/foundryvtt-api.md"
         test -f "$root/foundry-dev-docs/live-verification.md"
         test -f "$root/foundry-dev-docs/README.md"
+        test -f "$root/foundry-dev-docs/examples/verify-build.mjs"
         grep -q "Building packs while a world is open" "$root/foundry-dev-docs/README.md"
+        grep -q "Verifying builds in temporary output" "$root/foundry-dev-docs/README.md"
         test ! -e "$root/foundry-dev-docs/agents"
         test ! -e "$root/foundry-dev-docs/adr"
         if declare -F foundryDevLink; then exit 1; fi
@@ -215,6 +217,8 @@ let
         ];
         # Bundling tests are skipped without esbuild; here they must run.
         REQUIRE_ESBUILD = "1";
+        # The example lives in docs/, outside the tools path copied for these tests.
+        VERIFY_BUILD_EXAMPLE = "${../docs/examples/verify-build.mjs}";
       }
       ''
         node --test --test-reporter=tap ${filter} ${../tools}/${files} | tee log

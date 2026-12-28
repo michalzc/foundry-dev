@@ -546,6 +546,39 @@ that is not such an object:
   lock. Check immediately before deleting, after any slow build step, check all packs before
   deleting the first, and don't launch a world until the script is done.
 
+### Verifying builds in temporary output
+
+To check that code and compendia compile, and that the built manifest's paths exist, while
+Foundry has a world open, use the example
+[`docs/examples/verify-build.mjs`](docs/examples/verify-build.mjs). Copy it to the project as
+`tools/verify-build.mjs`, set `manifestName` to `module.json` for a module, set
+`packSourceDir` to the pack source directory (default `src/packs`; `null` when there are no
+packs), and adapt the code build command if the project does not use Vite:
+
+- The code build receives the temporary output directory as `--outDir` and must leave the
+  code and manifest there.
+- The example compiles each subdirectory of `packSourceDir` into `packs/<name>` in the
+  temporary output with `@foundryvtt/foundryvtt-cli`'s `compilePack`. It does not run a
+  project pack script that could replace live output; adapt `compilePacks` if the project's
+  layout or manifest pack paths differ.
+- It checks the built manifest's `scripts`, `esmodules`, `styles`, `languages[].path`,
+  `packs[].path`, `packs[].banner`, `background`, `quickstart.world.background`,
+  `quickstart.world.cover` and package-local `media` assets as files and pack directories.
+  Package-local paths in the manifest's own namespace (`systems/<id>/` for a system,
+  `modules/<id>/` for a module) resolve against the output; other namespaces are rejected,
+  remote URLs are ignored and symlinks may not leave the output directory. A missing
+  declared path fails verification.
+
+The example creates the temporary directory, builds code and packs there, verifies the
+manifest, and removes the directory on success and on any failure. It never writes to the
+live output directory, so it is safe while a world runs.
+
+Because it calls local executables and Node directly, the same file works with npm and Yarn
+projects whose dependencies are installed in `node_modules` (not Yarn Plug'n'Play). Add
+`"verify:build": "node tools/verify-build.mjs"` to `package.json` and run
+`npm run verify:build` or `yarn verify:build`. In a project, the example is also available at
+`foundry-dev-docs/examples/verify-build.mjs`.
+
 ## Development workflow
 
 This section assumes a project with `development` configured, as above.

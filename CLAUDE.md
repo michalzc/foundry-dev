@@ -70,8 +70,10 @@ both `nix flake check` commands on pull requests and `master`.
   self-contained: it refuses a wrong session, runs the suite and its teardown,
   and compares the world before and after.
 - `docs/`: guides linked into consuming projects, except `docs/agents/` and
-  `docs/adr/`, which are for this repository only. Check references in
-  `foundry-14-notes.md` against the sources before changing its stated version.
+  `docs/adr/`, which are for this repository only. `docs/examples/verify-build.mjs`
+  is the isolated build verification example documented in `README.md`. Check
+  references in `foundry-14-notes.md` against the sources before changing its
+  stated version.
 - `tools/start-dev.test.mjs`: `node:test` suite using fake executables, a mock
   Foundry HTTP server and a mock CDP endpoint.
 - `tests/default.nix`: Nix checks. They swap the licensed package for a
