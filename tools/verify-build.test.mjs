@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawn } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -51,16 +51,26 @@ const CODE_FILES = {
   'lang/en.json': '{}\n',
 };
 
-const PACK_FILES = {
-  'packs/example/CURRENT': 'MANIFEST-000001\n',
-};
+function buildScript(files, exitCode) {
+  return `import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+${exitCode ? `process.exit(${exitCode});` : ''}
+const outDir = process.argv[process.argv.indexOf('--outDir') + 1];
+for (const [path, contents] of Object.entries(${JSON.stringify(files)})) {
+  const target = join(outDir, path);
+  await mkdir(dirname(target), { recursive: true });
+  await writeFile(target, contents);
+}
+`;
+}
 
-async function project(t, { manifest = MANIFEST, codeFiles = CODE_FILES, packFiles = PACK_FILES, fail } = {}) {
+async function project(t, { manifest = MANIFEST, codeFiles = CODE_FILES, fail } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'verify-build-project-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, 'tools'), { recursive: true });
   await mkdir(join(root, 'node_modules', '.bin'), { recursive: true });
   await mkdir(join(root, 'temp'), { recursive: true });
+  await touch(root, 'src/packs/example/Sample.yml', "_key: '!items!sample0000000001'\n_id: sample0000000001\nname: Sample\n");
   await cp(EXAMPLE, join(root, 'tools', 'verify-build.mjs'));
   await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
   await writeFile(
@@ -68,27 +78,32 @@ async function project(t, { manifest = MANIFEST, codeFiles = CODE_FILES, packFil
     `#!${process.execPath}\nimport '../../tools/build-code.mjs';\n`,
     { mode: 0o755 },
   );
-  await writeFile(join(root, 'tools', 'build-code.mjs'), `
-import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-${fail === 'code' ? 'process.exit(2);' : ''}
-const outDir = process.argv[process.argv.indexOf('--outDir') + 1];
-for (const [path, contents] of Object.entries(${JSON.stringify(codeFiles)})) {
-  const target = join(outDir, path);
-  await mkdir(dirname(target), { recursive: true });
-  await writeFile(target, contents);
-}
-await writeFile(join(outDir, 'system.json'), ${JSON.stringify(JSON.stringify(manifest))});
-`);
+  await writeFile(join(root, 'tools', 'build-code.mjs'), buildScript(
+    { ...codeFiles, 'system.json': JSON.stringify(manifest) },
+    fail === 'code' ? 2 : undefined,
+  ));
+  // A real project pack script with this interface would replace live output.
   await writeFile(join(root, 'tools', 'build-packs.mjs'), `
-import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-${fail === 'packs' ? 'process.exit(3);' : ''}
-const outDir = process.argv[process.argv.indexOf('--outDir') + 1];
-for (const [path, contents] of Object.entries(${JSON.stringify(packFiles)})) {
-  const target = join(outDir, path);
-  await mkdir(dirname(target), { recursive: true });
-  await writeFile(target, contents);
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+await writeFile(join(process.cwd(), 'build', 'packs', 'example', 'CURRENT'), 'overwritten\\n');
+process.exit(99);
+`);
+  const cli = join(root, 'node_modules', '@foundryvtt', 'foundryvtt-cli');
+  await mkdir(cli, { recursive: true });
+  await writeFile(join(cli, 'package.json'), JSON.stringify({
+    name: '@foundryvtt/foundryvtt-cli',
+    type: 'module',
+    exports: './index.mjs',
+  }));
+  await writeFile(join(cli, 'index.mjs'), `
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+export async function compilePack(source, destination) {
+  if (${JSON.stringify(fail === 'packs')}) throw new Error('pack compilation failed');
+  const entries = await readdir(source);
+  await mkdir(destination, { recursive: true });
+  await writeFile(join(destination, 'CURRENT'), \`MANIFEST-\${entries.length}\\n\`);
 }
 `);
   for (const [path, contents] of Object.entries({
@@ -118,6 +133,15 @@ function runExample(root) {
   });
 }
 
+async function runIsolated(t, options) {
+  const root = await project(t, options);
+  const live = await snapshot(join(root, 'build'));
+  const result = await runExample(root);
+  assert.deepEqual(await readdir(join(root, 'temp')), []);
+  assert.deepEqual(await snapshot(join(root, 'build')), live);
+  return result;
+}
+
 test('verifies declared manifest files and pack directories', async t => {
   const root = await output(t);
   await touch(root, 'module/example.js');
@@ -145,15 +169,38 @@ test('verifies declared manifest files and pack directories', async t => {
   ]);
 });
 
+test('verifies package-local image assets and ignores remote URLs', async t => {
+  const root = await output(t);
+  await touch(root, 'assets/banner.png');
+  await touch(root, 'assets/background.png');
+  await touch(root, 'assets/media.png');
+  await mkdir(join(root, 'packs/example'), { recursive: true });
+  const manifest = {
+    id: 'example',
+    background: 'systems/example/assets/background.png',
+    packs: [{ name: 'example', path: 'packs/example', banner: 'modules/example/assets/banner.png' }],
+    media: [{ url: 'https://example.com/banner.png', thumbnail: 'assets/media.png' }],
+  };
+  await writeFile(join(root, 'system.json'), JSON.stringify(manifest));
+  assert.deepEqual(await verifyManifest(root), [
+    'packs/example',
+    'assets/banner.png',
+    'assets/background.png',
+    'assets/media.png',
+  ]);
+});
+
 test('reports missing and escaping manifest paths', async t => {
   const root = await output(t);
   await touch(root, 'live/module.js');
   await touch(root, 'module/example.js');
   const manifest = {
+    id: 'test',
     esmodules: ['module/example.js', '../live/module.js', '/module/example.js'],
     styles: ['styles/missing.css'],
     languages: [{ path: 'lang/missing.json' }],
-    packs: [{ name: 'missing', path: 'packs/missing' }],
+    packs: [{ name: 'missing', path: 'packs/missing', banner: 'systems/test/assets/missing-banner.png' }],
+    background: 'systems/test/assets/missing-background.png',
   };
   await writeFile(join(root, 'system.json'), JSON.stringify(manifest));
   await assert.rejects(verifyManifest(root, 'system.json'), error => {
@@ -161,9 +208,23 @@ test('reports missing and escaping manifest paths', async t => {
     assert.match(error.message, /esmodules\[2\].*outside the output directory/);
     assert.match(error.message, /styles\/missing\.css.*missing/);
     assert.match(error.message, /lang\/missing\.json.*missing/);
-    assert.match(error.message, /packs\/missing.*missing/);
+    assert.match(error.message, /packs\[0\]\.path.*packs\/missing.*missing/);
+    assert.match(error.message, /packs\[0\]\.banner.*systems\/test\/assets\/missing-banner\.png.*missing/);
+    assert.match(error.message, /background.*systems\/test\/assets\/missing-background\.png.*missing/);
     return true;
   });
+});
+
+test('rejects symlinks that resolve outside the output directory', async t => {
+  const root = await output(t);
+  const outside = await output(t);
+  await touch(outside, 'module/example.js');
+  await symlink(join(outside, 'module'), join(root, 'module'), 'dir');
+  await writeFile(join(root, 'system.json'), JSON.stringify({ esmodules: ['module/example.js'] }));
+  await assert.rejects(
+    verifyManifest(root),
+    /esmodules\[0\] \(module\/example\.js\) points outside the output directory/,
+  );
 });
 
 test('requires readable manifests and the right output types', async t => {
@@ -171,6 +232,8 @@ test('requires readable manifests and the right output types', async t => {
   await assert.rejects(verifyManifest(root), /cannot read built manifest system\.json/);
   await writeFile(join(root, 'system.json'), '{');
   await assert.rejects(verifyManifest(root), /cannot read built manifest system\.json/);
+  await writeFile(join(root, 'system.json'), 'null');
+  await assert.rejects(verifyManifest(root), /is not a JSON object/);
   await touch(root, 'module/example.js');
   await mkdir(join(root, 'packs/example'), { recursive: true });
   await writeFile(join(root, 'system.json'), JSON.stringify({
@@ -190,37 +253,42 @@ test('requires readable manifests and the right output types', async t => {
 });
 
 test('builds and verifies in a temporary directory without touching live output', async t => {
-  const root = await project(t);
-  const live = await snapshot(join(root, 'build'));
-  const result = await runExample(root);
+  const result = await runIsolated(t);
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.stdout, /verify-build: verified 4 manifest path\(s\) in system\.json/);
-  assert.deepEqual(await readdir(join(root, 'temp')), []);
-  assert.deepEqual(await snapshot(join(root, 'build')), live);
 });
 
 test('a missing asset fails and still removes temporary output', async t => {
-  const root = await project(t, {
-    manifest: MANIFEST,
+  const result = await runIsolated(t, {
     codeFiles: {
       'module/example.js': CODE_FILES['module/example.js'],
       'lang/en.json': CODE_FILES['lang/en.json'],
     },
   });
-  const live = await snapshot(join(root, 'build'));
-  const result = await runExample(root);
   assert.equal(result.code, 1);
   assert.match(result.stderr, /styles\[0\] \(styles\/example\.css\) is missing/);
-  assert.deepEqual(await readdir(join(root, 'temp')), []);
-  assert.deepEqual(await snapshot(join(root, 'build')), live);
 });
 
-test('a failed build stops verification and still removes temporary output', async t => {
-  const root = await project(t, { fail: 'packs' });
-  const live = await snapshot(join(root, 'build'));
-  const result = await runExample(root);
+test('a missing declared image fails verification and still cleans up', async t => {
+  const result = await runIsolated(t, {
+    manifest: {
+      ...MANIFEST,
+      id: 'example',
+      background: 'systems/example/assets/missing-background.png',
+    },
+  });
   assert.equal(result.code, 1);
-  assert.match(result.stderr, /packs build failed with exit code 3/);
-  assert.deepEqual(await readdir(join(root, 'temp')), []);
-  assert.deepEqual(await snapshot(join(root, 'build')), live);
+  assert.match(result.stderr, /background \(systems\/example\/assets\/missing-background\.png\) is missing/);
+});
+
+test('a failed code build stops verification and still removes temporary output', async t => {
+  const result = await runIsolated(t, { fail: 'code' });
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /code build failed with exit code 2/);
+});
+
+test('a failed pack build stops verification and still removes temporary output', async t => {
+  const result = await runIsolated(t, { fail: 'packs' });
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /packs build failed for example: pack compilation failed/);
 });

@@ -217,6 +217,7 @@ let
         ];
         # Bundling tests are skipped without esbuild; here they must run.
         REQUIRE_ESBUILD = "1";
+        # The example lives in docs/, outside the tools path copied for these tests.
         VERIFY_BUILD_EXAMPLE = "${../docs/examples/verify-build.mjs}";
       }
       ''

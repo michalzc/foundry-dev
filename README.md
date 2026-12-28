@@ -551,24 +551,29 @@ that is not such an object:
 To check that code and compendia compile, and that the built manifest's paths exist, while
 Foundry has a world open, use the example
 [`docs/examples/verify-build.mjs`](docs/examples/verify-build.mjs). Copy it to the project as
-`tools/verify-build.mjs`, set `manifestName` to `module.json` for a module, and adapt the two
-build commands:
+`tools/verify-build.mjs`, set `manifestName` to `module.json` for a module, set
+`packSourceDir` to the pack source directory (default `src/packs`; `null` when there are no
+packs), and adapt the code build command if the project does not use Vite:
 
-- The code build receives the temporary output directory; `vite build --outDir <dir>` works
-  unchanged.
-- The pack build receives it too and must compile every pack into that directory instead of
-  replacing the live output.
-- Both commands must emit or copy the manifest into that directory. Each declared pack is
-  checked as a directory; the manifest's `scripts`, `esmodules`, `styles`, `languages[].path`
-  and `packs[].path` entries are checked as files and directories. Remote URLs are ignored.
-  A missing declared path fails verification.
+- The code build receives the temporary output directory as `--outDir` and must leave the
+  code and manifest there.
+- The example compiles each subdirectory of `packSourceDir` into `packs/<name>` in the
+  temporary output with `@foundryvtt/foundryvtt-cli`'s `compilePack`. It does not run a
+  project pack script that could replace live output; adapt `compilePacks` if the project's
+  layout or manifest pack paths differ.
+- It checks the built manifest's `scripts`, `esmodules`, `styles`, `languages[].path`,
+  `packs[].path`, `packs[].banner`, `background` and package-local `media` assets as files
+  and pack directories. Package-local `systems/<id>/` and `modules/<id>/` prefixes resolve
+  against the output; remote URLs are ignored and symlinks may not leave the output
+  directory. A missing declared path fails verification.
 
-The example creates the temporary directory, runs both builds, verifies the manifest, and
-removes the directory on success and on any failure. It never writes to the live output
-directory, so it is safe while a world runs.
+The example creates the temporary directory, builds code and packs there, verifies the
+manifest, and removes the directory on success and on any failure. It never writes to the
+live output directory, so it is safe while a world runs.
 
-Because it calls local executables and Node directly, the same file works with npm and Yarn.
-Add `"verify:build": "node tools/verify-build.mjs"` to `package.json` and run
+Because it calls local executables and Node directly, the same file works with npm and Yarn
+projects whose dependencies are installed in `node_modules` (not Yarn Plug'n'Play). Add
+`"verify:build": "node tools/verify-build.mjs"` to `package.json` and run
 `npm run verify:build` or `yarn verify:build`. In a project, the example is also available at
 `foundry-dev-docs/examples/verify-build.mjs`.
 
