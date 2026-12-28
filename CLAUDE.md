@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 A reusable Nix flake that other Foundry VTT system/module projects consume via
 `foundry-dev.lib.mkFoundryEnvironment { ... }`. It has no default Foundry
 package: each consuming project pins its licensed Foundry archive (version + SRI
-hash). Its own `devShells` only serve work on this repository. `README.md` is
+hash), inline or with a `foundry-dev.lib.foundryArchives` preset. Its own `devShells` only serve work on this repository. `README.md` is
 the user-facing reference for the factory API, `development` options and
 environment overrides. Keep it in sync with any change to arguments, defaults,
 env vars or behaviour.
@@ -37,11 +37,13 @@ Nix files (`flake.nix`, `lib/`, `nix/`, `templates/`, `tests/`) also need
 
 ## Architecture
 
-- `flake.nix`: exports `lib.mkFoundryEnvironment`, `packages.<system>.backlog-md`,
+- `flake.nix`: exports `lib.mkFoundryEnvironment`, `lib.foundryArchives`, `packages.<system>.backlog-md`,
   `formatter`, `devShells`, `checks` (from `tests/`), and `templates.default`
   (`templates/project/`).
 - `nix/backlog-md/`: the Backlog.md release executable, for this shell and for
   consumers. `nix run .#backlog-md.updateScript` rewrites its `sources.json`.
+- `lib/foundry-archives.nix`: version and hash presets, keyed by exact version, for
+  the factory's `foundry` argument. No default version and no archives.
 - `lib/mk-foundry-environment.nix`: the factory. It builds:
   - `package` via `nix/foundryvtt/default.nix`: a `requireFile` derivation
     that unzips `FoundryVTT-<version>.zip` from the store and wraps the entry

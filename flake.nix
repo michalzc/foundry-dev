@@ -14,7 +14,10 @@
       forAllSystems = nixpkgs.lib.genAttrs systems;
     in
     {
-      lib.mkFoundryEnvironment = import ./lib/mk-foundry-environment.nix { inherit nixpkgs; };
+      lib = {
+        mkFoundryEnvironment = import ./lib/mk-foundry-environment.nix { inherit nixpkgs; };
+        foundryArchives = import ./lib/foundry-archives.nix;
+      };
       packages = forAllSystems (system: {
         backlog-md = nixpkgs.legacyPackages.${system}.callPackage ./nix/backlog-md { };
       });
@@ -42,7 +45,7 @@
         system:
         import ./tests {
           inherit system;
-          inherit (self.lib) mkFoundryEnvironment;
+          flakeLib = self.lib;
           inherit (self.packages.${system}) backlog-md;
           pkgs = nixpkgs.legacyPackages.${system};
           projectTemplate = self.templates.default;
