@@ -54,6 +54,7 @@ Files that need more explanation have it in their header comment. Keep it there.
 - `tools/foundry-test.mjs`, `tools/foundry-test-page.mjs`: `start-dev test`, and the
   part of it that runs inside the Foundry tab.
 - `tools/packs-in-use.mjs`: `foundry-packs-in-use`.
+- `tools/outdated-dependencies.mjs`: the shell hook's warning about `node_modules`.
 - `tools/*.test.mjs`, `tools/fixtures/`: runtime tests and their fake executables.
 - `tests/default.nix`: the Nix checks.
 - `docs/`: guides linked into consuming projects, except `docs/agents/` and

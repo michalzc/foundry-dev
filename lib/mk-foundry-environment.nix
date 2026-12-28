@@ -292,7 +292,17 @@ let
       unset repositoryRoot
     ''
     + "\n"
-    + shellHook;
+    + shellHook
+    # After the project's hook, which may install dependencies. The subshell keeps
+    # that hook's variables.
+    + "\n"
+    + ''
+      (
+        if root=$(${pkgs.git}/bin/git rev-parse --show-toplevel 2>/dev/null); then
+          ${nodejs}/bin/node ${tools}/outdated-dependencies.mjs "$root"
+        fi
+      ) || true
+    '';
   };
 in
 {

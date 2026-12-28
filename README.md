@@ -91,7 +91,7 @@ correction to it. Each project can upgrade independently.
 | `nodejsMajor` | `24` | Select `nodejs_<major>` from pinned nixpkgs |
 | `port` | `32000` | Default server port, 1–65535 |
 | `extraPackages` | `[]` | Additional Nix derivations for the shell |
-| `shellHook` | `""` | Shell commands appended after API link setup |
+| `shellHook` | `""` | Shell commands run after API link setup and before the [dependency check](#outdated-dependencies) |
 | `development` | `null` | Optional project configuration for `start-dev` (Foundry 13 or 14) |
 
 It returns `devShell`, `app`, `package` (Foundry), `launcher`, `packsInUse`, and
@@ -678,6 +678,30 @@ older project's `.gitignore`.
 
 Stop a running `start-dev` first, then start it again from the new shell.
 
+### Outdated dependencies
+
+On entry, the shell compares the lock file in the Git root with what the package
+manager recorded in `node_modules`. If they differ, for example after a pull that
+changed the lock file, it prints one warning:
+
+```text
+Installed dependencies do not match package-lock.json. Run: npm install
+```
+
+For `yarn.lock` the command is `yarn install`. The warning also appears when
+`node_modules` is missing. The shell never installs anything itself, and opens whatever
+the result.
+
+The check reads `package-lock.json` from npm 7 or later and `yarn.lock` from Yarn 1. It
+compares contents, not file times, so switching branches causes no warning unless the
+lock file's contents differ. With both lock files present, one matching install is enough.
+It says nothing about other lock files or ones it cannot read, or about a `package.json`
+edited without updating the lock file, such as a new `prepare` script. It also cannot tell
+a new optional npm package from one skipped for another platform, so it does not report it.
+
+Packages changed on purpose without the lock file, with `npm link` or
+`npm install --no-save`, cause the warning too. Ignore it then: `npm install` can undo them.
+
 ### Day to day
 
 1. On first use, run `start-dev` with its visible window, and enter the Foundry
@@ -776,7 +800,8 @@ earlier runs cannot hide a failure. GitHub runs both checks on pull requests and
 Checks package synthetic archives using both supported layouts (`main.js` and
 `resources/app/main.js`) with Node.js 22 and 24. They exercise default data
 paths from subdirectories, paths containing spaces, environment overrides,
-argument forwarding, invalid ports, launches outside Git, and API link safety.
+argument forwarding, invalid ports, launches outside Git, API link safety, and the
+[outdated dependencies](#outdated-dependencies) warning after real npm and Yarn installs.
 Development checks exercise generated system/module launchers, configuration
 validation, and the Node.js launcher tests, including mocked HTTP and CDP
 activation flows. They do not start a licensed Foundry server.
