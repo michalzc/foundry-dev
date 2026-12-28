@@ -4,11 +4,12 @@ title: Simplify consumer flake outputs and offer Backlog.md
 status: To Do
 assignee: []
 created_date: '2026-12-27T00:13:19Z'
-updated_date: '2026-12-27T14:47:45Z'
+updated_date: '2026-12-28T20:14:01Z'
 field_updated_at:
-  content: '2026-12-27T14:47:45.375Z'
+  content: '2026-12-28T20:14:01.721Z'
+  labels: '2026-12-28T20:14:01.721Z'
 labels:
-  - ready-for-agent
+  - wontfix
 milestone: m-0
 dependencies: []
 ordinal: 6000
@@ -32,3 +33,22 @@ Workspace .::doc-1 (December 2026 tooling review)
 - [ ] #1 A minimal consumer exposes the expected outputs and can opt into Backlog.md without declaring another input.
 - [ ] #2 A custom consumer retains build and watch commands, extra tools and ports. Existing low-level callers still evaluate.
 <!-- AC:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: claude
+created: 2026-12-28T20:14:01Z
+
+---
+
+Closed as wontfix after review with the maintainer on 2026-12-28.
+
+- Backlog.md opt-in already works without another input: `foundry-dev.packages.${system}.backlog-md` in `extraPackages`, used by four systems and the workspace.
+- Custom commands, extra tools and ports already go through `mkFoundryEnvironment`.
+- What remains is about 20 lines of output wiring per project. It has no logic, rarely changes and comes from the template. A helper would add a second public API with its own tests, docs and migrations, and hide which outputs a project exposes.
+
+Reconsider if every project needs the same new output, for example `checks`.
+
+---
+<!-- COMMENTS:END -->
