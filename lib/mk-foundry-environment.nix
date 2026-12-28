@@ -292,7 +292,15 @@ let
       unset repositoryRoot
     ''
     + "\n"
-    + shellHook;
+    + shellHook
+    # After the project's hook, which may install dependencies.
+    + "\n"
+    + ''
+      if repositoryRoot=$(${pkgs.git}/bin/git rev-parse --show-toplevel 2>/dev/null); then
+        ${nodejs}/bin/node ${tools}/outdated-dependencies.mjs "$repositoryRoot" || true
+      fi
+      unset repositoryRoot
+    '';
   };
 in
 {

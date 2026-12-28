@@ -115,7 +115,10 @@ let
           sha256 = pkgs.lib.fakeHash;
         };
         nodejsMajor = if pkgs.lib.versions.major version == "13" then 22 else 24;
-        shellHook = "export CUSTOM_HOOK=loaded";
+        shellHook = ''
+          export CUSTOM_HOOK=loaded
+          eval "''${HOOK_COMMAND:-}"
+        '';
       };
       archive = pkgs.runCommand "fixture-${version}.zip" { nativeBuildInputs = [ pkgs.zip ]; } ''
         mkdir -p fixture/${layout}
@@ -147,6 +150,7 @@ let
         nativeBuildInputs = [
           pkgs.git
           pkgs.nodejs_24
+          pkgs.yarn
           launcher
           env.packsInUse
         ];
@@ -208,6 +212,63 @@ let
         source ${hook}
         test ! -L "$root/foundry-dev-docs"
         test -z "$(ls -A "$root/foundry-dev-docs")"
+
+        # Real installs, from local archives: the build sandbox has no network.
+        enter() {
+          (
+            cd "$root/subdir"
+            source ${hook}
+            test "$CUSTOM_HOOK" = loaded
+          ) > "$TMPDIR/entered" 2>&1
+        }
+        silent() { enter; if grep 'Installed dependencies' "$TMPDIR/entered"; then exit 1; fi; }
+        warns() {
+          enter
+          test "$(grep -c 'Installed dependencies' "$TMPDIR/entered")" = 1
+          grep -F "do not match $1. Run: $2" "$TMPDIR/entered"
+        }
+        npmInstall="npm install --offline --no-audit --no-fund"
+        yarnInstall="yarn install --offline"
+        cd "$root"
+        silent
+        for version in 1.0.0 2.0.0; do
+          mkdir package
+          echo "{\"name\":\"example\",\"version\":\"$version\"}" > package/package.json
+          tar czf "example-$version.tgz" package
+          rm -r package
+        done
+        requireExample() {
+          echo "{\"name\":\"project\",\"version\":\"1.0.0\",\"license\":\"MIT\",\"dependencies\":{\"example\":\"file:example-$1.tgz\"}}" > package.json
+        }
+        for manager in npm yarn; do
+          if [[ $manager = npm ]]; then
+            lock=package-lock.json install=$npmInstall
+          else
+            lock=yarn.lock install=$yarnInstall
+          fi
+          requireExample 2.0.0
+          $install
+          silent
+          cp $lock "$TMPDIR/new-lock"
+          requireExample 1.0.0
+          $install
+          silent
+          # As if a pull had brought the new lock file.
+          requireExample 2.0.0
+          cp "$TMPDIR/new-lock" $lock
+          warns $lock "$manager install"
+          grep '"version":"1.0.0"' node_modules/example/package.json
+          rm -r node_modules
+          warns $lock "$manager install"
+          test ! -e node_modules
+          # A failing check does not stop the shell.
+          NODE_OPTIONS=--unknown-option silent
+          # The project's own hook may install.
+          HOOK_COMMAND="(cd '$root' && $install)" silent
+          test -e node_modules/example
+          rm -r node_modules $lock
+        done
+
         cd "$TMPDIR"
         unset FOUNDRY_DATA_PATH
         if start-foundry; then exit 1; fi
