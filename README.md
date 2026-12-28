@@ -294,6 +294,7 @@ deleted when the session ends:
   "watch": true,
   "ready": true,
   "joined": "Gamemaster",
+  "startup": { "complete": true, "errors": [] },
   "build": { "started": "2026-12-05T00:40:06.500Z", "at": "2026-12-05T00:40:07.000Z", "ok": true },
   "session": "0b7c…",
   "groups": [12360, 12371],
@@ -310,6 +311,19 @@ Wait for startup with:
 ```sh
 until start-dev status > /dev/null; do sleep 1; done
 ```
+
+`startup` is `null` until the session is ready and while `restart-world` runs.
+Then it is `{ "complete": boolean, "errors": string[] }`: the console errors,
+uncaught exceptions and unhandled rejections of the capture window, from
+Chromium's start until `World ready:`, including Setup, joining and the reload
+for module activation. Messages keep the original text up to 2000 characters;
+a cut message ends with `…`. The first 100 errors are kept, with a final entry
+giving the number left out when there are more. `complete` is `false` when the
+session did not join automatically (`--join` or `autoJoin`), or when the
+connection following the tab closed during the window. A new session and a
+successful `restart-world` replace the record; a refused restart and `reload`
+leave it unchanged (reload errors only appear in the log). Startup errors do
+not change the exit status of `start-dev status` or `start-dev test`.
 
 `build` describes the latest build: the initial `buildCommand` run, then, under
 `--watch`, each rebuild, and each `restart-world` build. While a build runs, `at`
@@ -348,7 +362,9 @@ stderr, each line prefixed with `[browser] `: uncaught exceptions, `console.erro
 and failed `console.assert` calls, and errors the browser reports itself, such as
 a resource that failed to load. Messages are trimmed to 12 lines and 2000
 characters. Warnings are not printed. It follows one Foundry tab through reloads
-and navigation; if that tab is closed, it moves to the next one it finds.
+and navigation; if that tab is closed, it moves to the next one it finds. During
+startup, the same errors are also recorded in the state file's `startup` field,
+without changing these `[browser]` lines.
 
 Without `development`, the factory and manual `start-foundry` workflow remain
 unchanged. Link built system/module outputs yourself in that workflow.
@@ -481,6 +497,19 @@ that the comparison itself failed. The remaining suites are not started. Inspect
 `checks`, `errors`, `cleanup`, `skipped` and `notes`. If the run stopped early, the reason
 is in an `error`: on the suite if its cleanup is unconfirmed, otherwise at the top level.
 `--fail-fast` adds no `error`: the last suite that ran is `failed`, the later ones `not-run`.
+
+`--json` also has a top-level `startup`, separate from `suites`: either
+`{ "status": "clean" | "errors" | "incomplete" | "unknown", "errors": string[] }`,
+or `null` when the run stopped before reading a ready session. `clean` means a
+complete capture with no errors; `errors` lists the recorded startup errors;
+`incomplete` means no automatic join or the browser follow connection was lost
+during the window, and still lists any recorded errors; `unknown` means the state
+file has no startup record, e.g. from an older session. Text output prints one
+`Startup:` block per run before the suites, with the same status and errors.
+Startup errors never change the exit code or a suite result, and
+`development.test.allowedErrors` does not hide them. Errors during a suite are
+attributed to that suite as before. See the [state file](#one-command-development-session)
+for the capture window.
 
 Failures say where they happened, in text on the line below them. In JSON, a failed check
 has a `context`, and `errorContexts` and `cleanupContexts` have one entry for each of the
@@ -644,8 +673,10 @@ Then:
   the joined user.
 - **Publish edits** with `reload` or `restart-world`, as in the table above, and
   check the exit code instead of waiting a fixed time. The tab keeps its page id.
-- **Run the project's suites** with `start-dev test --json`.
-- **Find client errors** with `grep -F '[browser]' "$LOG"`.
+- **Run the project's suites** with `start-dev test --json`; its top-level `startup`
+  reports errors from before `World ready:` in text and JSON.
+- **Find client errors** with `startup` in the state file or `start-dev test`, or
+  with `grep -F '[browser]' "$LOG"` for reloads and other messages.
 - **Check for an existing session** with `start-dev status` before starting one:
   it may be the user's.
 

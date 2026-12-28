@@ -61,8 +61,12 @@ anything:
 ## Check the result
 
 - Compare prepared values (`actor.system`) and stored data (`actor.toObject()`).
-- Errors from startup and reloads are in the session's log as `[browser]` lines.
-  Warnings are not; list those with the DevTools client.
+- Startup errors are in the session's state file (`startup` in `start-dev status`)
+  and in the `Startup:` block and JSON `startup` field of `start-dev test`; the
+  [README's `start-dev test` section](https://github.com/michalzc/foundry-dev#start-dev-test)
+  explains the statuses and that they do not change the exit code. They are not
+  filtered by `allowedErrors`. Reload errors are only in the session's log as
+  `[browser]` lines. Warnings are not; list those with the DevTools client.
 - `take_snapshot` on `/game` includes the whole chat log. Read state with
   `evaluate_script`, and return only the values you compare.
 - For screenshots, set a viewport with `emulate` (`1400x900x1`) and clear it when done.

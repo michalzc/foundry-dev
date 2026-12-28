@@ -498,6 +498,8 @@ export function browserError({ method, params }) {
 
 const BROWSER_LINES = 12;
 const BROWSER_LENGTH = 2000;
+const STARTUP_ERROR_LENGTH = 2000;
+const STARTUP_ERROR_LIMIT = 100;
 
 // Prefixes every line, and trims long messages such as deep stack traces.
 export function browserLines(text) {
@@ -507,22 +509,113 @@ export function browserLines(text) {
   return lines.map(line => `[browser] ${line}`).join('\n');
 }
 
+// Records the browser errors of one startup window, bounded in size. finish()
+// waits for one round trip on the open follow connection, so an error logged
+// just before readiness, but delivered after it on another connection, is in
+// the record.
+export function startupRecorder({ length = STARTUP_ERROR_LENGTH, limit = STARTUP_ERROR_LIMIT } = {}) {
+  let capture = null;
+  let barrier = null;
+  function record(message) {
+    if (!capture) return;
+    if (capture.errors.length < limit) {
+      const text = String(message);
+      capture.errors.push(text.length > length ? `${text.slice(0, length)}…` : text);
+    } else {
+      capture.omitted += 1;
+    }
+  }
+  return {
+    begin() {
+      capture = { complete: true, errors: [], omitted: 0 };
+    },
+    record,
+    lost() {
+      if (capture) capture.complete = false;
+    },
+    setBarrier(roundTrip) {
+      barrier = roundTrip;
+    },
+    clearBarrier(roundTrip) {
+      if (barrier === roundTrip) barrier = null;
+    },
+    async finish({ complete = true } = {}) {
+      if (!capture) return null;
+      const current = capture;
+      if (!barrier) current.complete = false;
+      else {
+        try { await barrier(); }
+        catch { current.complete = false; }
+      }
+      // Errors logged while the barrier is in flight still belong to the window.
+      capture = null;
+      const errors = [...current.errors];
+      if (current.omitted) {
+        const noun = current.omitted === 1 ? 'error was' : 'errors were';
+        errors.push(`… ${current.omitted} more ${noun} left out.`);
+      }
+      return { complete: current.complete && complete, errors };
+    },
+    stop() {
+      capture = null;
+    },
+    get active() {
+      return capture !== null;
+    },
+  };
+}
+
 // Prints the Foundry tab's errors until aborted. The connection survives reloads
 // and navigation; if it closes, e.g. with the tab, it is opened again.
-export async function followBrowser(debugPort, base, signal, { print = console.error, interval = 1000 } = {}) {
+export async function followBrowser(debugPort, base, signal, { print = console.error, interval = 1000, capture } = {}) {
   // Enabling the domains replays the page's earlier messages, so a new
   // connection skips those up to the last one seen.
   let seen = -Infinity;
   while (!signal.aborted) {
+    let barrier;
     try {
       const tab = await foundryTab(debugPort, base);
       if (signal.aborted) return;
       const since = seen;
       const socket = new WebSocket(tab.webSocketDebuggerUrl);
+      let opened = false;
+      const pending = new Map();
+      let nextId = 3;
+      function settle(id, error) {
+        const entry = pending.get(id);
+        if (!entry) return;
+        pending.delete(id);
+        if (error) entry.reject(error);
+        else entry.resolve();
+      }
+      barrier = () => new Promise((resolve, reject) => {
+        if (socket.readyState !== WebSocket.OPEN) return reject(new Error('Browser connection closed.'));
+        const id = nextId++;
+        // The response comes after any event the browser sent before it on this
+        // connection. If a browser does not answer, give queued events a short
+        // grace period instead of failing the capture.
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          resolve();
+        }, 500);
+        pending.set(id, {
+          resolve: () => { clearTimeout(timer); resolve(); },
+          reject: error => { clearTimeout(timer); reject(error); },
+        });
+        try {
+          socket.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression: '0', returnByValue: true } }));
+        } catch (error) {
+          clearTimeout(timer);
+          pending.delete(id);
+          reject(error);
+        }
+      });
       const close = () => socket.close();
       signal.addEventListener('abort', close, { once: true });
       await new Promise(accept => {
         socket.addEventListener('open', () => {
+          opened = true;
+          capture?.setBarrier(barrier);
           for (const [index, method] of ['Runtime.enable', 'Log.enable'].entries()) {
             socket.send(JSON.stringify({ id: index + 1, method, params: {} }));
           }
@@ -530,14 +623,26 @@ export async function followBrowser(debugPort, base, signal, { print = console.e
         socket.addEventListener('message', event => {
           // An unexpected event must not end the session.
           try {
-            const error = browserError(JSON.parse(event.data));
+            const message = JSON.parse(event.data);
+            if (message.id !== undefined && pending.has(message.id)) {
+              settle(message.id);
+              return;
+            }
+            const error = browserError(message);
             if (!error || error.timestamp <= since) return;
             seen = Math.max(seen, error.timestamp);
+            capture?.record(error.text);
             print(browserLines(error.text));
           } catch { /* Not a message we understand. */ }
         });
-        socket.addEventListener('error', accept, { once: true });
-        socket.addEventListener('close', accept, { once: true });
+        const disconnected = () => {
+          for (const id of [...pending.keys()]) settle(id, new Error('Browser connection closed.'));
+          capture?.clearBarrier(barrier);
+          if (opened && !signal.aborted) capture?.lost();
+          accept();
+        };
+        socket.addEventListener('error', () => { disconnected(); }, { once: true });
+        socket.addEventListener('close', () => { disconnected(); }, { once: true });
         signal.addEventListener('abort', accept, { once: true });
       });
       signal.removeEventListener('abort', close);
@@ -900,12 +1005,13 @@ export async function main(config, args = process.argv.slice(3)) {
     }
   }
   const browserLog = new AbortController();
+  const startup = startupRecorder();
   const stop = () => { stopping = true; browserLog.abort(); signalChildren('SIGTERM'); };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
   const state = {
     pid: process.pid, base, debugPort, world, watch: args.includes('--watch'),
-    ready: false, joined: null, build: null, session, groups: [], control: null,
+    ready: false, joined: null, startup: null, build: null, session, groups: [], control: null,
   };
   let ownsState = false;
   let finished = false;
@@ -1071,13 +1177,14 @@ export async function main(config, args = process.argv.slice(3)) {
   async function restartWorld() {
     if (restarting) throw new Error('The world is already restarting.');
     restarting = true;
-    const before = { ready: state.ready, joined: state.joined };
+    const before = { ready: state.ready, joined: state.joined, startup: state.startup };
     try {
       console.log('Restarting the development world.');
       // After a failed restart the world is still in Setup. Checked first: if
       // Foundry does not answer, the session's state stays as it was.
       const active = await worldActive();
-      await updateState({ ready: false, joined: null });
+      startup.begin();
+      await updateState({ ready: false, joined: null, startup: null });
       if (active) {
         try { await closeWorld(); }
         catch (error) {
@@ -1093,12 +1200,14 @@ export async function main(config, args = process.argv.slice(3)) {
       }
       await launchWorld(true, 120000, 'Timed out launching the world. See the output of start-dev.');
       await openWorld();
+      const record = await startup.finish({ complete: Boolean(joinUser) });
       if (state.watch) await startWatcher();
-      await updateState({ ready: true, joined: joinUser || null });
+      await updateState({ ready: true, joined: joinUser || null, startup: record });
       const message = `World restarted: ${base}/${joinUser ? `game (joined as ${joinUser})` : 'join'}`;
       console.log(message);
       return message;
     } catch (cause) {
+      startup.stop();
       // Stopping kills the build and cancels every wait, so the error misleads.
       const error = stopping ? new Error('start-dev was stopped during the restart.', { cause }) : cause;
       console.error(`Restarting the world failed: ${error.message}`);
@@ -1156,7 +1265,8 @@ export async function main(config, args = process.argv.slice(3)) {
         return response.ok && Boolean((await response.json()).webSocketDebuggerUrl);
       } catch { return false; }
     });
-    followBrowser(debugPort, base, browserLog.signal);
+    startup.begin();
+    followBrowser(debugPort, base, browserLog.signal, { capture: startup });
     if (!await browserWebGL(debugPort, base, waitFor)) {
       const reason = 'Chromium has no WebGL (neither webgl2 nor webgl), which every Foundry page needs to load.';
       if (headless) throw new Error(`${reason} Give it GPU access, e.g. development.browserArgs = [ "--enable-gpu" ], or run start-dev without headless mode. See "WebGL" in the foundry-dev README.`);
@@ -1164,8 +1274,9 @@ export async function main(config, args = process.argv.slice(3)) {
     }
     await launchWorld(Boolean(existing), 600000);
     await openWorld();
+    const record = await startup.finish({ complete: Boolean(joinUser) });
     if (state.watch) await startWatcher();
-    await updateState({ ready: true, joined: joinUser || null, control: await startControl() });
+    await updateState({ ready: true, joined: joinUser || null, control: await startControl(), startup: record });
     console.log(`World ready: ${base}/${joinUser ? `game (joined as ${joinUser})` : 'join'}\nMCP browser endpoint: http://127.0.0.1:${debugPort}\nPress Ctrl+C to stop.`);
     while (!stopping) {
       if (failure) throw failure;
