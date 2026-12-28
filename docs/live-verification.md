@@ -131,4 +131,47 @@ export default async ({ check, defer, until, skip, note }) => {
 - If `development.test.allowedWorlds` is set, suites are refused in every other world. Don't
   extend the list to get past a refusal: start a session in an approved world.
 - After "Cleanup unconfirmed", the suite may still be running. Look for its documents,
-  and check whose they are before deleting any.
+  and check whose they are before deleting any. If the suite records its fixtures, as
+  below, reload the tab and run the recovery suite instead.
+
+## Recover fixtures after a reload
+
+A reload, a closed tab or a lost connection ends a suite without its `defer` tasks, and
+its documents stay in the world. The example in
+[`examples/fixture-recovery/`](examples/fixture-recovery/) records their ids in the tab's
+`localStorage`, so that a later run can remove exactly those. Copy the directory to your
+suites, set `WORLD` and `SYSTEM` in `fixtures.mjs` and the actor type in `smoke.mjs`, and
+configure both suites. Keep the recovery suite out of `default`:
+
+```nix
+development.test = {
+  suites = {
+    smoke = "tests/foundry/fixture-recovery/smoke.mjs";
+    recover-fixtures = "tests/foundry/fixture-recovery/recover.mjs";
+  };
+  default = [ "smoke" ];
+  allowedWorlds = [ "example-dev" ];
+};
+```
+
+| Moment | What happens |
+| --- | --- |
+| Start | `startFixtures()` refuses to run while an earlier record exists. Register `defer(() => removeFixtures())` right after it, before the first creation. |
+| Creation | `createFixture(Actor, data)` chooses the id, records it, and only then creates the document with that id. A reload at any point leaves no unrecorded document. |
+| Partial creation | If a later creation fails, the suite's own `defer` removes the earlier ones. |
+| Reload | The record stays. `start-dev test --suite=recover-fixtures` removes the recorded documents, last one first. |
+| Failed deletion | That document stays in the record, the others are still removed, and the suite fails. Fix the cause and run the recovery again. |
+| Confirmed cleanup | An id leaves the record once its document is gone from the world. The record is deleted with the last one. |
+
+- Every write first checks that the game is ready, the user is a GM, and the world and
+  system are the ones in `fixtures.mjs`. Otherwise documents and record stay as they are.
+  An invalid record is refused and kept too.
+- A recovery that removes something is reported as failed: the runner lists each removed
+  document as `missing`, and a removed scene's tokens with it. Compare those lines with
+  the `removed` note (`--verbose` or `--json`): anything else was not removed by the
+  recovery. Then run it again. It passes when nothing is left.
+- Create every fixture with `createFixture`. Items, tokens and other documents embedded in
+  a fixture are deleted with it. Those embedded in other documents, chat messages the
+  system posts, and changed settings are not covered.
+- The record belongs to the browser profile and Foundry's address. Recover on the same
+  port, and before deleting the `browserProfile` directory.

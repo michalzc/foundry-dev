@@ -170,6 +170,7 @@ let
         test -f "$root/foundry-dev-docs/live-verification.md"
         test -f "$root/foundry-dev-docs/README.md"
         test -f "$root/foundry-dev-docs/examples/verify-build.mjs"
+        test -f "$root/foundry-dev-docs/examples/fixture-recovery/fixtures.mjs"
         grep -q "Building packs while a world is open" "$root/foundry-dev-docs/README.md"
         grep -q "Verifying builds in temporary output" "$root/foundry-dev-docs/README.md"
         test ! -e "$root/foundry-dev-docs/agents"
@@ -287,8 +288,9 @@ let
         ];
         # Bundling tests are skipped without esbuild; here they must run.
         REQUIRE_ESBUILD = "1";
-        # The example lives in docs/, outside the tools path copied for these tests.
+        # The examples live in docs/, outside the tools path copied for these tests.
         VERIFY_BUILD_EXAMPLE = "${../docs/examples/verify-build.mjs}";
+        FIXTURE_RECOVERY_EXAMPLE = "${../docs/examples/fixture-recovery}";
       }
       ''
         node --test --test-reporter=tap ${filter} ${../tools}/${files} | tee log
