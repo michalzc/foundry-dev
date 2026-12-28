@@ -128,8 +128,8 @@ Entering the shell exports `FOUNDRY_APP_PATH` and refreshes a `foundryvtt-api`
 symlink at the Git root for editor navigation. The API files remain read-only in
 the Nix store. Next to it, `foundryvtt-api.md` links to
 [docs/foundry-sources.md](docs/foundry-sources.md), which says where to look in
-them, and `foundry-dev-docs` links to this repository's [docs](docs), which also hold
-[how to verify a change in a running Foundry](docs/live-verification.md) and
+them, and `foundry-dev-docs` links to this repository's [docs](docs) and [README](README.md),
+which also hold [how to verify a change in a running Foundry](docs/live-verification.md) and
 [Foundry 14 behaviour notes](docs/foundry-14-notes.md). The link leaves out `docs/agents`
 and `docs/adr`, which only concern this repository. A project can point its agents
 at these local paths. Ignore all three in Git (the project template does). Existing real files/directories are preserved
