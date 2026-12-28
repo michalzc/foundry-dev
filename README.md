@@ -546,6 +546,32 @@ that is not such an object:
   lock. Check immediately before deleting, after any slow build step, check all packs before
   deleting the first, and don't launch a world until the script is done.
 
+### Verifying builds in temporary output
+
+To check that code and compendia compile, and that the built manifest's paths exist, while
+Foundry has a world open, use the example
+[`docs/examples/verify-build.mjs`](docs/examples/verify-build.mjs). Copy it to the project as
+`tools/verify-build.mjs`, set `manifestName` to `module.json` for a module, and adapt the two
+build commands:
+
+- The code build receives the temporary output directory; `vite build --outDir <dir>` works
+  unchanged.
+- The pack build receives it too and must compile every pack into that directory instead of
+  replacing the live output.
+- Both commands must emit or copy the manifest into that directory. Each declared pack is
+  checked as a directory; the manifest's `scripts`, `esmodules`, `styles`, `languages[].path`
+  and `packs[].path` entries are checked as files and directories. Remote URLs are ignored.
+  A missing declared path fails verification.
+
+The example creates the temporary directory, runs both builds, verifies the manifest, and
+removes the directory on success and on any failure. It never writes to the live output
+directory, so it is safe while a world runs.
+
+Because it calls local executables and Node directly, the same file works with npm and Yarn.
+Add `"verify:build": "node tools/verify-build.mjs"` to `package.json` and run
+`npm run verify:build` or `yarn verify:build`. In a project, the example is also available at
+`foundry-dev-docs/examples/verify-build.mjs`.
+
 ## Development workflow
 
 This section assumes a project with `development` configured, as above.
