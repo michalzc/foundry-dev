@@ -26,7 +26,7 @@ const NPM_WARNING = 'Installed dependencies do not match package-lock.json. Run:
 
 // Copied from what npm 11.21.3 wrote for a project with a registry package, a linked
 // directory, and an optional package for another platform.
-const root = { name: 'a', version: '1.0.0', dependencies: { local: 'file:local', ms: '2.1.2' } };
+const rootEntry = { name: 'a', version: '1.0.0', dependencies: { local: 'file:local', ms: '2.1.2' } };
 const ms = {
   version: '2.1.2',
   resolved: 'https://registry.npmjs.org/ms/-/ms-2.1.2.tgz',
@@ -47,7 +47,7 @@ const installed = {
 };
 const npmLock = packages => ({ name: 'a', version: '1.0.0', lockfileVersion: 3, requires: true, packages });
 const npmProject = (locked, record) => ({
-  'package-lock.json': npmLock({ '': root, ...locked }),
+  'package-lock.json': npmLock({ '': rootEntry, ...locked }),
   ...record && { 'node_modules/.package-lock.json': npmLock(record) },
 });
 
@@ -142,6 +142,14 @@ test('with both lock files, one current install is enough', t => {
   // One warning, for the package manager that has installed.
   assert.equal(warning(t, both({}, undefined)), NPM_WARNING);
   assert.equal(warning(t, both(undefined, {})), YARN_WARNING);
+});
+
+test('a lock file it cannot judge does not hide another outdated one', t => {
+  const npm6Lock = { lockfileVersion: 1, dependencies: { ms } };
+  for (const lock of [npm6Lock, '<<<<<<< HEAD\n']) {
+    assert.equal(warning(t, { 'package-lock.json': lock, ...yarnProject(yarnLock, {}) }), YARN_WARNING);
+    assert.equal(warning(t, { 'package-lock.json': lock, ...yarnProject(yarnLock, lockfileEntries) }), '');
+  }
 });
 
 test('projects it cannot judge get no warning', t => {

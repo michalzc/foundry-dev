@@ -696,7 +696,11 @@ The check reads `package-lock.json` from npm 7 or later and `yarn.lock` from Yar
 compares contents, not file times, so switching branches causes no warning unless the
 lock file's contents differ. With both lock files present, one matching install is enough.
 It says nothing about other lock files or ones it cannot read, or about a `package.json`
-edited without updating the lock file, such as a new `prepare` script.
+edited without updating the lock file, such as a new `prepare` script. It also cannot tell
+a new optional npm package from one skipped for another platform, so it does not report it.
+
+Packages changed on purpose without the lock file, with `npm link` or
+`npm install --no-save`, cause the warning too. Ignore it then: `npm install` can undo them.
 
 ### Day to day
 

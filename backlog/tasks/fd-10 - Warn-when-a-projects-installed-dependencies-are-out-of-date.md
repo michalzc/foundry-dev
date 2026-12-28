@@ -5,11 +5,11 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-27T15:39:05Z'
-updated_date: '2026-12-28T17:35:52Z'
+updated_date: '2026-12-28T17:42:13Z'
 field_updated_at:
   status: '2026-12-28T17:35:52.717Z'
   assignee: '2026-12-28T17:31:41.103Z'
-  content: '2026-12-28T17:35:52.717Z'
+  content: '2026-12-28T17:42:13.540Z'
 labels:
   - ready-for-agent
 milestone: m-0
@@ -62,6 +62,12 @@ Git does not preserve file times: switching branches can make an unchanged lock 
 3. Tests at two seams: the tool as a process (node --test, records copied from real npm and Yarn runs) and the sourced shell hook (Nix check, with real npm and Yarn offline).
 4. README.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Review fixes: a lock file the tool cannot judge no longer hides an outdated yarn.lock, and the hook keeps the project hook variables. Known limits, in README: new optional npm packages are not reported, and npm link or npm install --no-save cause the warning. Not in README: yarn install --frozen-lockfile with an unused yarn.lock entry, and npm --install-strategy=linked, also cause it.
+<!-- SECTION:NOTES:END -->
 
 ## Final Summary
 

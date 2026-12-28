@@ -117,6 +117,7 @@ let
         nodejsMajor = if pkgs.lib.versions.major version == "13" then 22 else 24;
         shellHook = ''
           export CUSTOM_HOOK=loaded
+          repositoryRoot=mine
           eval "''${HOOK_COMMAND:-}"
         '';
       };
@@ -219,6 +220,7 @@ let
             cd "$root/subdir"
             source ${hook}
             test "$CUSTOM_HOOK" = loaded
+            test "$repositoryRoot" = mine
           ) > "$TMPDIR/entered" 2>&1
         }
         silent() { enter; if grep 'Installed dependencies' "$TMPDIR/entered"; then exit 1; fi; }
