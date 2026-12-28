@@ -44,6 +44,26 @@ too late. World settings cannot be written before `ready`.
 - A field instance belongs to one schema: `SchemaField` throws if a field already has
   a `parent` (`common/data/fields.mjs:938`).
 
+## Creating and deleting documents
+
+Checked in the 14.371 sources, not in a live world.
+
+- With `keepId: true` in the operation, the server keeps the `_id` in the creation data,
+  and throws if the collection already has it. Otherwise it generates one
+  (`dist/database/backend/server-backend.mjs`, search for `keepId`). So the id of a
+  document can be known before it is created.
+- `create` resolves to `undefined`, without an error, when a `preCreate` hook or
+  `_preCreate` prevents it (`client/data/client-backend.mjs:76`). A prevented deletion
+  is silent too (`:389`).
+- A world document that fails validation at load is not in its collection: `has` and
+  `keys` leave it out, and only `invalidDocumentIds` lists it
+  (`client/documents/abstract/document-collection.mjs:63`). It can still be deleted by id
+  (`client/data/client-backend.mjs:403`).
+- So an id that is missing from a collection may still be in the database. To ask the
+  server, use `documentClass.database.get(documentClass, { query: { _id: id } })`
+  (`common/abstract/backend.mjs:34`); with `index: true` it returns plain data and
+  constructs no documents (`client/data/client-backend.mjs:37`).
+
 ## ApplicationV2
 
 - `_onSubmitForm` (`client/applications/api/application.mjs:2159`) catches an error

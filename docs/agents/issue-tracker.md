@@ -33,6 +33,9 @@ Write `FD-N` for a task. `#N` is a GitHub pull request.
 
 - "Publish to the issue tracker" means create a task: acceptance criteria in
   `--ac`, blockers in `--dep`, and a label from [triage-labels.md](triage-labels.md).
+- A ticket whose result relies on Foundry's own behaviour, such as an example for
+  consumers, gets an acceptance criterion for a run in a live development world: the
+  checks here use fakes, which share the author's assumptions.
 - "Fetch the relevant ticket" means `backlog task view FD-N`.
 - "Close the ticket" means set it to Done on the topic branch, so it reaches
   `master` with the work.
