@@ -68,6 +68,73 @@ too late. World settings cannot be written before `ready`.
   `false` to refuse the update or change the `updates` object in place; an override
   should keep both.
 
+## Unlinked tokens
+
+- The server stores no `delta` for an unlinked token whose name matches its actor
+  until its actor is first written to; a token with a name of its own gets a stored
+  delta at creation (`TokenDocument#_preCreate`, `client/documents/token.mjs:1649`).
+  Embedded writes on a synthetic token actor are translated to its `ActorDelta`
+  (`client/data/client-backend.mjs:758-775`).
+- While the stored `delta` is `null` (a fresh token), one embedded create (for
+  example a single ActiveEffect or Item) stores the delta, but creating two or more
+  in one call is logged by the server as created and not stored: clients show them
+  until the next reload, after which they are gone. Once the delta exists (a token
+  named differently, or after a first single write), single and batch creates
+  persist. Reproduced live in `oq-dev` on 14.371 (2026-12-28, headless GM Chromium)
+  for ActiveEffects and Items on fresh and initialized unlinked tokens, before and
+  after reload. The Apply effect dialog consequence reported in OQ-59 was not
+  reproduced separately.
+
+## Status effects
+
+Checked in the 14.371 sources; the behaviour below was not re-exercised in a live
+world for this note (OpenQuest's OQ-58 and OQ-59 record earlier live checks).
+
+- `CONFIG.statusEffects` is a `Proxy` over an array (`client/config.mjs:1690`) that
+  also answers by status `id`. Setting `length` or assigning by index keeps the `id`
+  keys in step (`client/config.mjs:1692-1708`). Assigning `CONFIG.statusEffects` is
+  marked deprecated since v14 (`client/client.mjs:29-39`); replace the list in
+  place with `CONFIG.statusEffects.length = 0` and `push(...)`.
+- A fixed `_id` on an entry makes `Actor#toggleStatusEffect`
+  (`client/documents/actor.mjs:547-556`) find and remove only the effect with that
+  ID; without `_id`, it matches every effect whose only status is that ID
+  (`client/documents/actor.mjs:558-563`). The token HUD marks the entry active only
+  for that ID's effect (`client/applications/hud/token-hud.mjs:125-135`), and
+  `ActiveEffect.fromStatusEffect` copies `_id` into the created effect and throws
+  when implicit statuses have none (`client/documents/active-effect.mjs:127-135`).
+  Synthetic token actors see the same effects collection: `ActorDelta#applyDelta`
+  merges the delta's embedded collections over the base actor's
+  (`common/documents/actor-delta.mjs:98-144`).
+- `ActiveEffect.fromStatusEffect` localizes only the entry's `name`
+  (`client/documents/active-effect.mjs:131`). The token HUD sorts entries by
+  `order`, then by localized label (`client/applications/hud/token-hud.mjs:119`).
+- `ActiveEffect#active` already excludes expired effects: `isSuppressed` returns
+  `!!(this.system.isSuppressed ?? this.duration.expired)` and `active` requires not
+  disabled and not suppressed (`client/documents/active-effect.mjs:191-210`); a
+  system data model's own `isSuppressed` takes precedence. Expiry is the stored
+  `duration.expired` field (`common/documents/active-effect.mjs:67`): on the active
+  GM, `ActiveEffectRegistry#refresh` updates durations and, when the remaining
+  duration is reached and the expiry event matches, stores `duration.expired = true`
+  under the default `CONFIG.ActiveEffect.expiryAction = "update"`
+  (`client/helpers/active-effect-registry.mjs:132-165`, `client/config.mjs:2059`),
+  leaving the effect stored but inactive. Non-temporary effects clear the flag
+  (`client/documents/active-effect.mjs:332`) and a time-based effect with time
+  remaining clears it too (`:377`). Reload prepares data and calls
+  `ActiveEffectRegistry#_initialize` (`client/game.mjs:916-925`), which only updates
+  durations (`client/helpers/active-effect-registry.mjs:29-39`); it does not run
+  expiry actions.
+- Removing `BLIND` or `INVISIBLE` from `CONFIG.specialStatusEffects`
+  (`client/config.mjs:1919`) is tolerated: vision and detection code calls
+  `hasStatusEffect(undefined)`, and no actor's statuses set contains it
+  (`client/documents/token.mjs:590`, `client/canvas/perception/detection-mode.mjs:115,123`,
+  `client/canvas/placeables/token.mjs:962`).
+- The combat tracker's defeated toggle updates the combatant's `defeated` flag, then
+  calls `actor.toggleStatusEffect(DEFEATED, {overlay: true, active})`
+  (`client/applications/sidebar/tabs/combat-tracker.mjs:667-671`). With a fixed
+  `_id`, unmarking deletes only the standalone marker; `Combatant#isDefeated` still
+  checks `actor.statuses.has(DEFEATED)` (`client/documents/combatant.mjs:125-127`),
+  so another effect carrying Dead keeps the combatant defeated.
+
 ## Forcing dice results
 
 A face is `minValue - 1 + Math.ceil((1 - u) * faces)`, with
