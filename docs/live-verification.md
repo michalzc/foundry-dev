@@ -182,7 +182,8 @@ development.test = {
   browser profile and Foundry's address, so keep the port and the `browserProfile` directory.
 
 Checked on 2026-12-28 in headless Chromium on Foundry 14.371, in Flexible D6's development
-world: a clean run, reloads between two creations and with one still unacknowledged, a
-refused creation, a prevented deletion, a document the tab doesn't know, and a timed-out
-suite. Not checked live: a fixture that no longer validates after the reload, and stopping
-the browser before recovering.
+world: a clean run, a reload between two creations, a reload before the tab learned of the
+third of three creations, a creation and a deletion prevented by a hook, a document taken
+out of the tab's collection by hand, a scene deleted with its token or combat, and a
+timed-out suite. Not checked live: a fixture that no longer validates after the reload, and
+stopping the browser before recovering.

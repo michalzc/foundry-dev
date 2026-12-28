@@ -46,7 +46,9 @@ too late. World settings cannot be written before `ready`.
 
 ## Creating and deleting documents
 
-Checked in the 14.371 sources, not in a live world.
+Checked in the 14.371 sources. Also seen in a live world: keeping the `_id`, hooks that
+prevent a creation or a deletion, and asking the server for an id missing from the
+collection. A document that fails validation at load was not tried live.
 
 - With `keepId: true` in the operation, the server keeps the `_id` in the creation data,
   and throws if the collection already has it. Otherwise it generates one
