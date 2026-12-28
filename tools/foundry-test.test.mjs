@@ -658,6 +658,20 @@ test('start-dev test does not invent a startup report before reading a ready ses
   assert.doesNotMatch(text.stdout + text.stderr, /^Startup:/m);
 });
 
+test('startup omission notes are not counted as errors in text', bundling, async t => {
+  const { run, save } = await project(t, { suites: { passing } });
+  const errors = [...Array.from({ length: 100 }, (_, index) => `startup ${index}`), '… 10 more errors were left out.'];
+  await save({ startup: { complete: true, errors } });
+  const text = await run();
+  assert.equal(text.code, 0);
+  assert.match(text.stderr, /Startup: errors \(100\)\./);
+  assert.match(text.stderr, /^ {2}… 10 more errors were left out\.$/m);
+  assert.doesNotMatch(text.stderr, /error: … 10 more/);
+  const report = JSON.parse((await run('--json')).stdout);
+  assert.equal(report.startup.status, 'errors');
+  assert.equal(report.startup.errors.length, 101);
+});
+
 test('startup errors stay separate from errors during a suite', bundling, async t => {
   const { run, save } = await project(t, { suites: {
     first: passing,

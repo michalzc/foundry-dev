@@ -316,14 +316,14 @@ until start-dev status > /dev/null; do sleep 1; done
 Then it is `{ "complete": boolean, "errors": string[] }`: the console errors,
 uncaught exceptions and unhandled rejections of the capture window, from
 Chromium's start until `World ready:`, including Setup, joining and the reload
-for module activation. Messages keep the original text up to 2000 characters;
-a cut message ends with `…`. The first 100 errors are kept, with a final entry
+for module activation. Messages are limited to 2000 characters; a cut message
+ends with `…`. The first 100 errors are kept, with a final entry
 giving the number left out when there are more. `complete` is `false` when the
 session did not join automatically (`--join` or `autoJoin`), or when the
-connection following the tab closed during the window. A new session and a
-successful `restart-world` replace the record; a refused restart and `reload`
-leave it unchanged (reload errors only appear in the log). Startup errors do
-not change the exit status of `start-dev status` or `start-dev test`.
+connection following the tab closed or was unavailable during the window. A new
+session and a successful `restart-world` replace the record; a refused restart
+and `reload` leave it unchanged (reload errors only appear in the log). Startup
+errors do not change the exit status of `start-dev status` or `start-dev test`.
 
 `build` describes the latest build: the initial `buildCommand` run, then, under
 `--watch`, each rebuild, and each `restart-world` build. While a build runs, `at`

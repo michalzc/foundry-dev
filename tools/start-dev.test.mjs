@@ -201,6 +201,15 @@ async function handle(message, socket) {
   }
   if (message.method === 'Log.enable') return;
   if (socket.follower && message.method === 'Runtime.evaluate') {
+    const text = takeError('barrier-error');
+    if (text !== undefined) {
+      setTimeout(() => {
+        if (socket.destroyed) return;
+        sendError(socket, text, ++timestamp);
+        socket.write(frame(JSON.stringify({id: message.id, result: {}})));
+      }, 600);
+      return;
+    }
     socket.write(frame(JSON.stringify({id: message.id, result: {}})));
     return;
   }
@@ -349,6 +358,15 @@ test('startup errors are recorded up to readiness, reload leaves them, and resta
   assert.equal(afterRefusal.joined, 'Gamemaster');
   assert.deepEqual(afterRefusal.startup, { complete: true, errors: ['restart error'] });
   await rm(join(root, 'refuse-shutdown'));
+  assert.equal(await session.stop(), 0, session.output);
+});
+
+test('a startup error delivered after readiness is still included', { timeout: 30000 }, async t => {
+  const { root, configPath } = await sessionFixture(t, 'system', '14.368');
+  await writeFile(join(root, 'no-startup-error'), '');
+  await writeFile(join(root, 'barrier-error'), 'delayed error');
+  const session = await startFixtureSession(t, root, configPath, ['--join']);
+  assert.deepEqual((await readState(join(root, '.dev', 'start-dev.json'))).startup, { complete: true, errors: ['delayed error'] });
   assert.equal(await session.stop(), 0, session.output);
 });
 
@@ -1213,20 +1231,20 @@ test('browser errors are recognized and formatted', () => {
 
 test('startup recorder keeps errors in order, marks cut messages, caps them, and reports completeness', async () => {
   const recorder = startupRecorder({ length: 10, limit: 3 });
-  recorder.begin();
   let barriers = 0;
   const roundTrip = async () => {
     barriers++;
     recorder.record('during barrier');
   };
   recorder.setBarrier(roundTrip);
+  recorder.begin();
   recorder.record('a'.repeat(12));
   recorder.record('second');
   recorder.record('third');
   recorder.lost();
   assert.deepEqual(await recorder.finish({ complete: true }), {
     complete: false,
-    errors: ['aaaaaaaaaa…', 'second', 'third', '… 1 more error was left out.'],
+    errors: ['aaaaaaaaa…', 'second', 'third', '… 1 more error was left out.'],
   });
   assert.equal(barriers, 1);
   assert.equal(recorder.active, false);
@@ -1236,17 +1254,40 @@ test('startup recorder keeps errors in order, marks cut messages, caps them, and
   const empty = async () => {};
   recorder.setBarrier(empty);
   assert.deepEqual(await recorder.finish({ complete: false }), { complete: false, errors: [] });
-  // Without a live connection the capture is incomplete, not clean.
+  // Without a live connection a new window is incomplete, not clean.
   recorder.clearBarrier(empty);
   recorder.begin();
   assert.deepEqual(await recorder.finish(), { complete: false, errors: [] });
-  // The default limit preserves up to 2000 characters and marks the cut.
+  // The default limit keeps messages within 2000 characters and marks a cut.
   const full = startupRecorder();
-  full.begin();
   full.setBarrier(async () => {});
+  full.begin();
   full.record(`one\n${'a'.repeat(2500)}`);
   const [long] = (await full.finish()).errors;
-  assert.equal(long, `one\n${'a'.repeat(1996)}…`);
+  assert.equal(long, `one\n${'a'.repeat(1995)}…`);
+  assert.equal(long.length, 2000);
+});
+
+test('startup recorder ignores replays when a new window starts disconnected', async () => {
+  const recorder = startupRecorder();
+  recorder.begin();
+  recorder.record('pre-restart replay');
+  let open;
+  const gate = new Promise(resolve => { open = resolve; });
+  const roundTrip = async () => { await gate; };
+  recorder.setBarrier(roundTrip);
+  recorder.resume(roundTrip);
+  recorder.record('replay before barrier');
+  open();
+  await delay(0);
+  recorder.record('after reconnect');
+  assert.deepEqual(await recorder.finish(), { complete: false, errors: ['after reconnect'] });
+  // An initial window has no connection yet and records its replayed startup.
+  const initial = startupRecorder();
+  initial.begin({ initial: true });
+  initial.record('page startup');
+  initial.setBarrier(async () => {});
+  assert.deepEqual(await initial.finish(), { complete: true, errors: ['page startup'] });
 });
 
 test('browser log follows the tab, reconnects without repeating messages, and stops when aborted', async t => {
@@ -1254,7 +1295,7 @@ test('browser log follows the tab, reconnects without repeating messages, and st
   const printed = [];
   const controller = new AbortController();
   const recorder = startupRecorder();
-  recorder.begin();
+  recorder.begin({ initial: true });
   const following = followBrowser(debugPort, base, controller.signal, { print: line => printed.push(line), interval: 10, capture: recorder });
   async function until(check) {
     for (let i = 0; i < 200 && !check(); i++) await delay(10);
@@ -1276,6 +1317,36 @@ test('browser log follows the tab, reconnects without repeating messages, and st
   await until(() => printed.length === 2);
   assert.deepEqual(printed, ['[browser] first', '[browser] second']);
   assert.deepEqual(await recorder.finish(), { complete: false, errors: ['first', 'second'] });
+  controller.abort();
+  await following;
+});
+
+test('replayed errors are skipped without dropping repeated occurrences at the same timestamp', async t => {
+  const { debugPort, base, methods, sockets } = await cdpFixture(t, undefined, true);
+  const printed = [];
+  const controller = new AbortController();
+  const recorder = startupRecorder();
+  recorder.begin({ initial: true });
+  const following = followBrowser(debugPort, base, controller.signal, { print: line => printed.push(line), interval: 10, capture: recorder });
+  async function until(check) {
+    for (let i = 0; i < 200 && !check(); i++) await delay(10);
+    assert.ok(check(), JSON.stringify({ methods, printed }));
+  }
+  function send(text, timestamp) {
+    const event = Buffer.from(JSON.stringify({ method: 'Log.entryAdded', params: { entry: { level: 'error', text, timestamp } } }));
+    for (const socket of sockets) socket.write(Buffer.concat([Buffer.from([129, event.length]), event]));
+  }
+  await until(() => methods.length === 2);
+  send('repeat', 1);
+  await until(() => printed.length === 1);
+  for (const socket of sockets) socket.destroy();
+  await until(() => methods.length === 4);
+  send('repeat', 1); // Replayed occurrence.
+  send('repeat', 1); // Two new occurrences with the same message and timestamp.
+  send('repeat', 1);
+  await until(() => printed.length === 3);
+  assert.deepEqual(printed, ['[browser] repeat', '[browser] repeat', '[browser] repeat']);
+  assert.deepEqual(await recorder.finish(), { complete: false, errors: ['repeat', 'repeat', 'repeat'] });
   controller.abort();
   await following;
 });

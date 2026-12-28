@@ -5,12 +5,12 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-27T17:49:52Z'
-updated_date: '2026-12-28T11:46:28Z'
+updated_date: '2026-12-28T11:55:38Z'
 field_updated_at:
   status: '2026-12-28T11:46:28.344Z'
   assignee: '2026-12-28T11:35:19.644Z'
   labels: '2026-12-28T01:45:56.576Z'
-  content: '2026-12-28T11:46:28.344Z'
+  content: '2026-12-28T11:55:38.396Z'
 labels:
   - ready-for-agent
 milestone: m-0
@@ -75,6 +75,8 @@ During MYTH-101 verification on 2026-12-27, headless Foundry 14.371 logged a Rel
 
 <!-- SECTION:NOTES:BEGIN -->
 Implemented startup capture in `followBrowser`/`startupRecorder`, published `startup` in the state file on readiness (including a flush barrier for late errors), reset it around `restart-world`, and reported it in `start-dev test` text and JSON. Added unit and mocked session tests for clean/error/incomplete/unknown, reload, restart, refused restart, late errors and replay deduplication; updated README and live verification docs.
+
+Review fixes: made the readiness barrier wait for the tab's reply instead of succeeding after a short timeout (regression test with a delayed startup error); kept capture open through watcher and control setup; marked restart windows incomplete and ignored replayed history until the new connection round trip when a restart begins disconnected; replaced timestamp-only replay filtering with per-connection replay counts so repeated occurrences at the same timestamp are kept; made startup messages fit 2000 characters total and stopped counting omission notes as errors.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
@@ -138,5 +140,5 @@ Edge cases:
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Record Foundry tab startup errors (from browser start through World ready:, including restart windows) in the state file's `startup` field, exposed by `start-dev status` and reported once apart from suites by `start-dev test` in text and JSON. Captures mark truncation and error-count omissions, detect incomplete windows (no autoJoin or lost follow connection), preserve replay deduplication and ordering, leave exit codes/suites/allowedErrors untouched, and keep reload/refused-restart records unchanged. Documented the behavior and verified with `node --test tools/*.test.mjs` (113 tests passing).
+Record Foundry tab startup errors (from browser start through World ready:, including restart windows) in the state file's `startup` field, exposed by `start-dev status` and reported once apart from suites by `start-dev test` in text and JSON. Captures mark truncation and error-count omissions, detect incomplete windows (no autoJoin, lost/unavailable follow connection), preserve replay deduplication and ordering while keeping repeated occurrences, leave exit codes/suites/allowedErrors untouched, and keep reload/refused-restart records unchanged. Documented the behavior and verified with `node --test tools/*.test.mjs` (117 tests passing).
 <!-- SECTION:FINAL_SUMMARY:END -->

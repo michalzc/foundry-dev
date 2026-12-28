@@ -517,17 +517,25 @@ export function startupRecorder({ length = STARTUP_ERROR_LENGTH, limit = STARTUP
   let capture = null;
   let barrier = null;
   function record(message) {
-    if (!capture) return;
+    if (!capture || capture.waiting) return;
     if (capture.errors.length < limit) {
       const text = String(message);
-      capture.errors.push(text.length > length ? `${text.slice(0, length)}…` : text);
+      capture.errors.push(text.length > length ? `${text.slice(0, length - 1)}…` : text);
     } else {
       capture.omitted += 1;
     }
   }
   return {
-    begin() {
-      capture = { complete: true, errors: [], omitted: 0 };
+    // A new window while the follow connection is down cannot attribute replays
+    // to the window: it starts incomplete and ignores them until reconnected.
+    begin({ initial = false } = {}) {
+      const connected = barrier !== null;
+      capture = {
+        complete: connected || initial,
+        errors: [],
+        omitted: 0,
+        waiting: !initial && !connected,
+      };
     },
     record,
     lost() {
@@ -538,6 +546,14 @@ export function startupRecorder({ length = STARTUP_ERROR_LENGTH, limit = STARTUP
     },
     clearBarrier(roundTrip) {
       if (barrier === roundTrip) barrier = null;
+    },
+    // Replay finishes before the round trip on the new connection answers.
+    resume(roundTrip) {
+      const current = capture;
+      if (!current?.waiting) return;
+      roundTrip().then(() => {
+        if (current.waiting) current.waiting = false;
+      }, () => {});
     },
     async finish({ complete = true } = {}) {
       if (!capture) return null;
@@ -568,15 +584,16 @@ export function startupRecorder({ length = STARTUP_ERROR_LENGTH, limit = STARTUP
 // Prints the Foundry tab's errors until aborted. The connection survives reloads
 // and navigation; if it closes, e.g. with the tab, it is opened again.
 export async function followBrowser(debugPort, base, signal, { print = console.error, interval = 1000, capture } = {}) {
-  // Enabling the domains replays the page's earlier messages, so a new
-  // connection skips those up to the last one seen.
-  let seen = -Infinity;
+  // Enabling the domains replays every message the page logged so far. Keep
+  // counts of what was already delivered; each connection consumes its replay
+  // from them, so unseen occurrences at the same timestamp still come through.
+  const history = new Map();
   while (!signal.aborted) {
     let barrier;
     try {
       const tab = await foundryTab(debugPort, base);
       if (signal.aborted) return;
-      const since = seen;
+      const replayed = new Map(history);
       const socket = new WebSocket(tab.webSocketDebuggerUrl);
       let opened = false;
       const pending = new Map();
@@ -592,20 +609,11 @@ export async function followBrowser(debugPort, base, signal, { print = console.e
         if (socket.readyState !== WebSocket.OPEN) return reject(new Error('Browser connection closed.'));
         const id = nextId++;
         // The response comes after any event the browser sent before it on this
-        // connection. If a browser does not answer, give queued events a short
-        // grace period instead of failing the capture.
-        const timer = setTimeout(() => {
-          pending.delete(id);
-          resolve();
-        }, 500);
-        pending.set(id, {
-          resolve: () => { clearTimeout(timer); resolve(); },
-          reject: error => { clearTimeout(timer); reject(error); },
-        });
+        // connection, so queued errors and replays arrive first.
+        pending.set(id, { resolve: () => resolve(), reject: error => reject(error) });
         try {
           socket.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression: '0', returnByValue: true } }));
         } catch (error) {
-          clearTimeout(timer);
           pending.delete(id);
           reject(error);
         }
@@ -619,6 +627,7 @@ export async function followBrowser(debugPort, base, signal, { print = console.e
           for (const [index, method] of ['Runtime.enable', 'Log.enable'].entries()) {
             socket.send(JSON.stringify({ id: index + 1, method, params: {} }));
           }
+          capture?.resume(barrier);
         });
         socket.addEventListener('message', event => {
           // An unexpected event must not end the session.
@@ -629,8 +638,15 @@ export async function followBrowser(debugPort, base, signal, { print = console.e
               return;
             }
             const error = browserError(message);
-            if (!error || error.timestamp <= since) return;
-            seen = Math.max(seen, error.timestamp);
+            if (!error) return;
+            const signature = `${error.timestamp}\0${error.text}`;
+            const count = replayed.get(signature) ?? 0;
+            if (count > 0) {
+              if (count === 1) replayed.delete(signature);
+              else replayed.set(signature, count - 1);
+              return;
+            }
+            history.set(signature, (history.get(signature) ?? 0) + 1);
             capture?.record(error.text);
             print(browserLines(error.text));
           } catch { /* Not a message we understand. */ }
@@ -1127,6 +1143,13 @@ export async function main(config, args = process.argv.slice(3)) {
       worldId: world, worldSystem: config.worldSystem, packageId: config.packageId,
     }, (check, timeout) => waitFor(check, timeout, 'Timed out waiting for GM login and module activation.'), Boolean(joinUser));
   }
+  // The startup capture stays open until the watcher and control socket are
+  // ready, just before readiness is published and World ready: is printed.
+  async function markReady(extra = {}) {
+    if (state.watch) await startWatcher();
+    const record = await startup.finish({ complete: Boolean(joinUser) });
+    await updateState({ ready: true, joined: joinUser || null, startup: record, ...extra });
+  }
   let watcher;
   async function startWatcher() {
     // Piped, so each build's result reaches the state file.
@@ -1200,9 +1223,7 @@ export async function main(config, args = process.argv.slice(3)) {
       }
       await launchWorld(true, 120000, 'Timed out launching the world. See the output of start-dev.');
       await openWorld();
-      const record = await startup.finish({ complete: Boolean(joinUser) });
-      if (state.watch) await startWatcher();
-      await updateState({ ready: true, joined: joinUser || null, startup: record });
+      await markReady();
       const message = `World restarted: ${base}/${joinUser ? `game (joined as ${joinUser})` : 'join'}`;
       console.log(message);
       return message;
@@ -1265,7 +1286,7 @@ export async function main(config, args = process.argv.slice(3)) {
         return response.ok && Boolean((await response.json()).webSocketDebuggerUrl);
       } catch { return false; }
     });
-    startup.begin();
+    startup.begin({ initial: true });
     followBrowser(debugPort, base, browserLog.signal, { capture: startup });
     if (!await browserWebGL(debugPort, base, waitFor)) {
       const reason = 'Chromium has no WebGL (neither webgl2 nor webgl), which every Foundry page needs to load.';
@@ -1274,9 +1295,7 @@ export async function main(config, args = process.argv.slice(3)) {
     }
     await launchWorld(Boolean(existing), 600000);
     await openWorld();
-    const record = await startup.finish({ complete: Boolean(joinUser) });
-    if (state.watch) await startWatcher();
-    await updateState({ ready: true, joined: joinUser || null, control: await startControl(), startup: record });
+    await markReady({ control: await startControl() });
     console.log(`World ready: ${base}/${joinUser ? `game (joined as ${joinUser})` : 'join'}\nMCP browser endpoint: http://127.0.0.1:${debugPort}\nPress Ctrl+C to stop.`);
     while (!stopping) {
       if (failure) throw failure;

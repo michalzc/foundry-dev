@@ -80,12 +80,15 @@ async function evaluateSuite(state, source, options, signal) {
   }
 }
 
+const OMITTED = /^… \d+ more errors? (?:was|were) left out\.$/;
+
 export function startupReport(record) {
   if (!record || typeof record !== 'object' || typeof record.complete !== 'boolean' || !Array.isArray(record.errors)) {
     return { status: 'unknown', errors: [] };
   }
   const errors = record.errors.filter(error => typeof error === 'string');
-  const status = !record.complete ? 'incomplete' : errors.length ? 'errors' : 'clean';
+  const recorded = errors.filter(error => !OMITTED.test(error));
+  const status = !record.complete ? 'incomplete' : recorded.length ? 'errors' : 'clean';
   return { status, errors };
 }
 
@@ -98,9 +101,10 @@ function printStartup({ status, errors }) {
     console.error('Startup: unknown (no startup record in the state file).');
     return;
   }
-  const count = status === 'errors' ? String(errors.length) : `${errors.length} error${errors.length === 1 ? '' : 's'}`;
-  console.error(`Startup: ${status} (${count}).`);
-  for (const error of errors) console.error(`  error: ${error}`);
+  const count = errors.filter(error => !OMITTED.test(error)).length;
+  const label = status === 'errors' ? String(count) : `${count} error${count === 1 ? '' : 's'}`;
+  console.error(`Startup: ${status} (${label}).`);
+  for (const error of errors) console.error(OMITTED.test(error) ? `  ${error}` : `  error: ${error}`);
 }
 
 function contextLine({ section, applications }) {
