@@ -3,6 +3,7 @@
   system,
   mkFoundryEnvironment,
   backlog-md,
+  projectTemplate,
 }:
 let
   replaceDependency =
@@ -226,6 +227,14 @@ let
         grep -q '^# pass [1-9]' log
         touch "$out"
       '';
+  # The template's outputs, with this flake as its foundry-dev input. It targets
+  # x86_64-linux whatever system runs the checks, so they are only evaluated.
+  template = (import "${projectTemplate.path}/flake.nix").outputs {
+    foundry-dev.lib = { inherit mkFoundryEnvironment; };
+  };
+  # Evaluates a derivation without making a check depend on it, so the licensed
+  # archive is never required.
+  evaluates = drv: builtins.seq drv.drvPath true;
   sessionChecks = pkgs.lib.mapAttrs' (
     name: pattern:
     pkgs.lib.nameValuePair "development-runtime-${name}" (
@@ -396,6 +405,25 @@ sessionChecks
         }
       ));
     pkgs.runCommand "start-dev-config-validation" { } "touch $out";
+  project-template =
+    let
+      inherit (template.packages.x86_64-linux.start-dev) config;
+    in
+    assert config.packageType == "system";
+    assert config.packageId == "my-system";
+    assert config.worldId == "my-system-dev";
+    assert config.worldTitle == "My System Development";
+    assert config.port == 30000;
+    assert config.debugPort == 9000;
+    assert builtins.all evaluates (
+      builtins.attrValues template.packages.x86_64-linux
+      ++ builtins.attrValues template.devShells.x86_64-linux
+      ++ [ template.formatter.x86_64-linux ]
+    );
+    assert builtins.all (app: app.type == "app" && builtins.isString app.program) (
+      builtins.attrValues template.apps.x86_64-linux
+    );
+    pkgs.runCommand "project-template-evaluation" { } "touch $out";
   # The session tests take about 20 seconds each, so each has its own derivation
   # and they build in parallel.
   development-runtime = runtimeCheck "other" ''--test-skip-pattern="a session "'' "*.test.mjs";

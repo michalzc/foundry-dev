@@ -38,6 +38,19 @@ Paste the first command's SRI hash into `foundry.sha256`. Every collaborator
 needs an archive with the pinned hash and exact filename in their Nix store.
 Archives, license keys, and application data are never included in this repo.
 
+Also set these values, which the template fills with placeholders:
+
+- the package: `development.packageType` and `development.packageId`; a module
+  also needs `development.worldSystem`,
+- the world: `development.worldId` and `development.worldTitle`,
+- the Foundry port: `port`, 30000 in the template,
+- the Chromium debugging port: `development.debugPort`, 9000 in the template.
+
+Choose a port pair that no other project uses, so that their sessions can run at
+the same time. The template's ports are starting values, not a reserved pair:
+30000 is Foundry's own default, so any other Foundry instance started with its
+defaults uses it, and other tools commonly use 9000.
+
 For Foundry 13, set the exact `13.<build>` version and its archive hash, and use
 `nodejsMajor = 22;`. For Foundry 14 use Node.js 24. See Foundry's
 [installation guide](https://foundryvtt.com/article/installation/) for runtime

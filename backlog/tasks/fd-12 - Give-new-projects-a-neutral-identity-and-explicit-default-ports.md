@@ -1,21 +1,37 @@
 ---
 id: FD-12
 title: Give new projects a neutral identity and explicit default ports
-status: To Do
-assignee: []
+status: Done
+assignee:
+  - '@claude'
 created_date: '2026-12-27T19:11:16Z'
-updated_date: '2026-12-28T13:40:27Z'
+updated_date: '2026-12-28T13:50:13Z'
 field_updated_at:
+  status: '2026-12-28T13:50:13.916Z'
+  assignee: '2026-12-28T13:48:50.578Z'
   labels: '2026-12-28T13:36:51.640Z'
-  content: '2026-12-28T13:40:27.699Z'
+  content: '2026-12-28T13:50:13.916Z'
 labels:
   - ready-for-agent
 dependencies: []
+modified_files:
+  - flake.nix
+  - tests/default.nix
+  - templates/project/flake.nix
+  - README.md
+  - CLAUDE.md
 type: bug
 ordinal: 12000
 workflow_history:
   - at: '2026-12-27T19:11:17Z'
     status: To Do
+  - at: '2026-12-28T13:48:50Z'
+    from: To Do
+    status: In Progress
+  - at: '2026-12-28T13:50:13Z'
+    from: In Progress
+    status: Done
+    checked: {ac: [1, 2, 3, 4]}
 ---
 
 ## Description
@@ -36,11 +52,20 @@ Found while triaging Workspace .::TASK-2.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The project template contains no package ID, world ID or world title of an existing project
-- [ ] #2 The template sets Foundry port 30000 and Chromium debugging port 9000 explicitly, with a comment to choose a unique pair for each project
-- [ ] #3 The README setup steps name the package, world, Foundry port and Chromium port as values to set for each project
-- [ ] #4 A repository check evaluates the template's outputs without the licensed archive and fails when its configuration is invalid
+- [x] #1 The project template contains no package ID, world ID or world title of an existing project
+- [x] #2 The template sets Foundry port 30000 and Chromium debugging port 9000 explicitly, with a comment to choose a unique pair for each project
+- [x] #3 The README setup steps name the package, world, Foundry port and Chromium port as values to set for each project
+- [x] #4 A repository check evaluates the template's outputs without the licensed archive and fails when its configuration is invalid
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Add a project-template check to tests/default.nix that evaluates the exported template with this flake's factory
+2. Set the neutral identity and ports 30000/9000 in the template
+3. Update the README setup steps
+4. Verify by mutation (invalid package ID, syntax error)
+<!-- SECTION:PLAN:END -->
 
 ## Comments
 
@@ -110,3 +135,13 @@ The maintainer changed the template's ports on 2026-12-28. This replaces every m
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The project template now uses my-system / my-system-dev / "My System Development" and sets ports 30000 and 9000 explicitly, with a comment to choose a unique pair. The README setup steps list the package, world and both ports as values to set and explain why the pair should be unique.
+
+The new project-template check evaluates the exported template with this flake's factory: identity, ports, every package, shell and app. It only evaluates them, so it never depends on the licensed archive.
+
+Verified: the check failed on the old template; nix flake check and nix flake check --all-systems --no-build pass; temporary mutations (package ID "../escape", missing semicolon) each made nix flake check fail. The mkFoundryEnvironment port defaults and the template Foundry version and hash are unchanged (FD-7).
+<!-- SECTION:FINAL_SUMMARY:END -->

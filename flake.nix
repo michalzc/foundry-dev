@@ -45,6 +45,7 @@
           inherit (self.lib) mkFoundryEnvironment;
           inherit (self.packages.${system}) backlog-md;
           pkgs = nixpkgs.legacyPackages.${system};
+          projectTemplate = self.templates.default;
         }
       );
       templates.default = {

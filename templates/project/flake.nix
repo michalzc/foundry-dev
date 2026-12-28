@@ -15,12 +15,14 @@
           sha256 = "sha256-SL5GxqPSTjE7k+1DNvwAcCgQfB70odihyREWFnMORsA=";
         };
         nodejsMajor = 24;
-        port = 32000;
+        # Starting values: choose a port and debugPort pair unique to this project.
+        port = 30000;
         development = {
           packageType = "system";
-          packageId = "flexible-d6";
-          worldId = "flexible-d6-dev";
-          worldTitle = "Flexible D6 Development";
+          packageId = "my-system";
+          worldId = "my-system-dev";
+          worldTitle = "My System Development";
+          debugPort = 9000;
         };
       };
     in
