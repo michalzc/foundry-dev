@@ -513,7 +513,9 @@ start-dev test --timeout=60000 --json > report.json
 start-dev test --fail-fast    # stop after the first failed suite
 ```
 
-[Write a suite](docs/live-verification.md#write-a-suite) describes the module format.
+[Write a suite](docs/live-verification.md#write-a-suite) describes the module format, and
+[Recover fixtures after a reload](docs/live-verification.md#recover-fixtures-after-a-reload)
+how to remove what an interrupted suite left behind.
 esbuild, which comes with this flake, bundles each suite with its imports in memory.
 
 Before loading a suite, the runner requires a ready session, exactly one tab on `/game`,
