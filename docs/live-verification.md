@@ -26,10 +26,11 @@ WebGL.
 
 ## Attach a DevTools client
 
-Chromium listens on `http://127.0.0.1:<debugPort>`, 9222 by default. For the Chrome
-DevTools MCP server, pass `--browser-url=http://127.0.0.1:9222`. Changing
-`CHROMIUM_DEBUG_PORT` means changing that URL too. Keep the port on loopback: it gives
-full control of the browser.
+Chromium listens on `http://127.0.0.1:<debugPort>`. The port is the project's
+`development.debugPort` (9222 if unset), or `CHROMIUM_DEBUG_PORT` when that is set. For
+the Chrome DevTools MCP server, pass `--browser-url=http://127.0.0.1:<debugPort>`, and
+change that URL whenever the port changes. Keep the port on loopback: it gives full
+control of the browser.
 
 Find the tab ending in `/game` with `list_pages`, and check what it is before changing
 anything:

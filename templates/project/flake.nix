@@ -9,18 +9,17 @@
       system = "x86_64-linux";
       env = foundry-dev.lib.mkFoundryEnvironment {
         inherit system;
-        foundry = {
-          version = "14.368";
-          # Replace with the hash of your own licensed archive.
-          sha256 = "sha256-SL5GxqPSTjE7k+1DNvwAcCgQfB70odihyREWFnMORsA=";
-        };
+        # The version and hash only: add your own licensed archive to the Nix store.
+        foundry = foundry-dev.lib.foundryArchives."14.371";
         nodejsMajor = 24;
-        port = 32000;
+        # Starting values: choose a port and debugPort pair unique to this project.
+        port = 30000;
         development = {
           packageType = "system";
-          packageId = "flexible-d6";
-          worldId = "flexible-d6-dev";
-          worldTitle = "Flexible D6 Development";
+          packageId = "my-system";
+          worldId = "my-system-dev";
+          worldTitle = "My System Development";
+          debugPort = 9000;
         };
       };
     in

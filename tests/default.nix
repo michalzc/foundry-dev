@@ -1,10 +1,12 @@
 {
   pkgs,
   system,
-  mkFoundryEnvironment,
+  flakeLib,
   backlog-md,
+  projectTemplate,
 }:
 let
+  inherit (flakeLib) mkFoundryEnvironment;
   replaceDependency =
     original: replacement: text:
     builtins.replaceStrings [ (builtins.unsafeDiscardStringContext "${original}") ] [ "${replacement}" ]
@@ -226,6 +228,29 @@ let
         grep -q '^# pass [1-9]' log
         touch "$out"
       '';
+  # The template's outputs, with this flake as its foundry-dev input. It targets
+  # x86_64-linux whatever system runs the checks, so they are only evaluated.
+  # Appending to the path avoids a store copy, which `--no-build` does not make.
+  template = (import (projectTemplate.path + "/flake.nix")).outputs {
+    foundry-dev.lib = flakeLib;
+  };
+  # Evaluates a derivation without making a check depend on it, so the licensed
+  # archive is never required.
+  evaluates = drv: builtins.seq drv.drvPath true;
+  # What a package's source asks for, whatever way the archive was declared.
+  archiveOf =
+    package:
+    let
+      inherit (package) src;
+    in
+    {
+      inherit (src) name;
+      hash = src.outputHash;
+    };
+  expectedArchive = version: hash: {
+    name = "FoundryVTT-${version}.zip";
+    inherit hash;
+  };
   sessionChecks = pkgs.lib.mapAttrs' (
     name: pattern:
     pkgs.lib.nameValuePair "development-runtime-${name}" (
@@ -396,6 +421,53 @@ sessionChecks
         }
       ));
     pkgs.runCommand "start-dev-config-validation" { } "touch $out";
+  project-template =
+    let
+      inherit (template.packages.x86_64-linux.start-dev) config;
+    in
+    assert config.packageType == "system";
+    assert config.packageId == "my-system";
+    assert config.worldId == "my-system-dev";
+    assert config.worldTitle == "My System Development";
+    assert config.port == 30000;
+    assert config.debugPort == 9000;
+    # The hash the consuming projects pin.
+    assert
+      archiveOf template.packages.x86_64-linux.foundryvtt
+      == expectedArchive "14.371" "sha256-AjqoPT3ACvnbHeIGU9Exf2N/24DPM+8PiIW0DPN5wec=";
+    assert builtins.all evaluates (
+      builtins.attrValues template.packages.x86_64-linux
+      ++ builtins.attrValues template.devShells.x86_64-linux
+      ++ [ template.formatter.x86_64-linux ]
+    );
+    assert builtins.all (app: app.type == "app" && builtins.isString app.program) (
+      builtins.attrValues template.apps.x86_64-linux
+    );
+    pkgs.runCommand "project-template-evaluation" { } "touch $out";
+  foundry-archives =
+    let
+      declared = foundry: archiveOf (mkFoundryEnvironment { inherit system foundry; }).package;
+      preset = flakeLib.foundryArchives."14.371";
+      otherHash = "sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=";
+    in
+    # Another version and hash in place of the preset's.
+    assert
+      declared (
+        preset
+        // {
+          version = "14.999";
+          sha256 = otherHash;
+        }
+      ) == expectedArchive "14.999" otherHash;
+    # The same version from a ZIP with another hash.
+    assert declared (preset // { sha256 = otherHash; }) == expectedArchive "14.371" otherHash;
+    # An archive declared without a preset.
+    assert
+      declared {
+        version = "13.351";
+        sha256 = otherHash;
+      } == expectedArchive "13.351" otherHash;
+    pkgs.runCommand "foundry-archives-evaluation" { } "touch $out";
   # The session tests take about 20 seconds each, so each has its own derivation
   # and they build in parallel.
   development-runtime = runtimeCheck "other" ''--test-skip-pattern="a session "'' "*.test.mjs";

@@ -1,7 +1,7 @@
 # foundry-dev
 
 A reusable Nix flake for developing Foundry VTT systems and modules, extracted
-from flexible-d6. Each project owns its exact Foundry version and archive hash;
+from flexible-d6. Each project chooses its exact Foundry version and archive hash;
 this repository owns packaging, Node.js tooling, the launchers, and API links.
 
 Repository: [michalzc/foundry-dev](https://github.com/michalzc/foundry-dev).
@@ -24,22 +24,41 @@ inputs.foundry-dev.url = "github:michalzc/foundry-dev";
 For local development, change the input to `path:../foundry-dev` to use a
 checkout beside your project.
 
-Set `system`, `foundry.version`, `foundry.sha256`, and `nodejsMajor` in the
-project flake. The supplied version/hash are the flexible-d6 example, not a
-universal checksum. Download your licensed **Node.js archive** from Foundry,
-rename it to `FoundryVTT-<version>.zip`, and compute its hash:
+Set `system`, `foundry` and `nodejsMajor` in the project flake. The template
+selects the Foundry 14.371 preset, which holds that archive's version and hash:
 
-```sh
-nix hash file --type sha256 FoundryVTT-14.368.zip
-nix-store --add-fixed sha256 FoundryVTT-14.368.zip
+```nix
+foundry = foundry-dev.lib.foundryArchives."14.371";
 ```
 
-Paste the first command's SRI hash into `foundry.sha256`. Every collaborator
-needs an archive with the pinned hash and exact filename in their Nix store.
-Archives, license keys, and application data are never included in this repo.
+A preset does not contain or download the archive. Download your licensed
+**Node.js archive** of that exact version from Foundry, rename it to
+`FoundryVTT-<version>.zip`, and add it to your Nix store:
 
-For Foundry 13, set the exact `13.<build>` version and its archive hash, and use
-`nodejsMajor = 22;`. For Foundry 14 use Node.js 24. See Foundry's
+```sh
+nix-store --add-fixed sha256 FoundryVTT-14.371.zip
+```
+
+Every collaborator needs an archive with the pinned hash and exact filename in
+their Nix store. Archives, license keys, and application data are never included
+in this repo. For a version without a preset, or an archive with another hash,
+see [Foundry archives](#foundry-archives).
+
+Also set these values, which the template fills with placeholders:
+
+- the package: `development.packageType` and `development.packageId`; a module
+  also needs `development.worldSystem`,
+- the world: `development.worldId` and `development.worldTitle`,
+- the Foundry port: `port`, 30000 in the template,
+- the Chromium debugging port: `development.debugPort`, 9000 in the template.
+
+Choose a port pair that no other project uses, so that their sessions can run at
+the same time. The template's ports are starting values, not a reserved pair:
+30000 is Foundry's own default, so any other Foundry instance started with its
+defaults uses it, and other tools commonly use 9000.
+
+For Foundry 13, [declare](#foundry-archives) the exact `13.<build>` version and
+its archive hash, and use `nodejsMajor = 22;`. For Foundry 14 use Node.js 24. See Foundry's
 [installation guide](https://foundryvtt.com/article/installation/) for runtime
 requirements. The factory defaults to Node.js 24; it does not infer Node.js
 from the Foundry version.
@@ -54,8 +73,10 @@ nix develop
 ```
 
 Commit the project's lock file to pin its shared environment. Upgrade it with
-`nix flake update foundry-dev`. This does not change the project's Foundry
-version or hash. Each project can upgrade independently.
+`nix flake update foundry-dev`. This does not move the project to another
+Foundry version. A hash declared in the project also stays the same, while a
+[preset's](#foundry-archives) hash comes from foundry-dev, so an update brings any
+correction to it. Each project can upgrade independently.
 
 ## Factory API
 
@@ -64,6 +85,7 @@ version or hash. Each project can upgrade independently.
 | Argument | Default | Purpose |
 | --- | --- | --- |
 | `system` | required | Nix platform, e.g. `x86_64-linux` |
+| `foundry` | required | The archive: a [preset](#foundry-archives) or `{ version, sha256 }` |
 | `foundry.version` | required | Exact Foundry version |
 | `foundry.sha256` | required | Hash of the licensed ZIP |
 | `nodejsMajor` | `24` | Select `nodejs_<major>` from pinned nixpkgs |
@@ -101,9 +123,39 @@ extraPackages = [ foundry-dev.packages.${system}.backlog-md ];
 
 The shared flake intentionally has no default Foundry package: consumers must choose
 their licensed archive. Its own `devShells` are only for working on this repository. It exports a formatter,
-template, factory, Backlog.md, and license-free integration checks. Platform outputs cover
+template, factory, archive presets, Backlog.md, and license-free integration checks. Platform outputs cover
 x86_64/aarch64 Linux and Apple Silicon macOS; builds are validated on x86_64 Linux here.
 The selected archive's native dependencies must support the target platform.
+
+### Foundry archives
+
+`foundry-dev.lib.foundryArchives` holds presets keyed by exact version, each a
+`{ version, sha256 }` set for the `foundry` argument. The only preset is
+`"14.371"`. There is no default: a project always names its version, and updating
+foundry-dev does not move it to another one.
+
+For any other version, compute the hash of your licensed archive and declare both
+values:
+
+```sh
+nix hash file --type sha256 FoundryVTT-14.368.zip
+nix-store --add-fixed sha256 FoundryVTT-14.368.zip
+```
+
+```nix
+foundry = {
+  version = "14.368";
+  sha256 = "sha256-..."; # the first command's output
+};
+```
+
+If your archive of a preset version has another hash, override only that:
+
+```nix
+foundry = foundry-dev.lib.foundryArchives."14.371" // {
+  sha256 = "sha256-...";
+};
+```
 
 ## Run and develop
 
@@ -727,6 +779,10 @@ argument forwarding, invalid ports, launches outside Git, and API link safety.
 Development checks exercise generated system/module launchers, configuration
 validation, and the Node.js launcher tests, including mocked HTTP and CDP
 activation flows. They do not start a licensed Foundry server.
+The `project-template` check evaluates the project template: its identity, ports,
+Foundry archive and every output. It fails when the template's configuration is
+invalid. The `foundry-archives` check evaluates which archive a preset override and
+an inline declaration ask for. Neither needs the archive.
 The `backlog-md` check runs the packaged Backlog.md: it creates a project and a
 task, then lists it.
 The development shell provides Node.js 24 and esbuild, so `node --test tools/*.test.mjs`
