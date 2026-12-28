@@ -38,6 +38,10 @@ in `tools/` or docs, `node --test tools/*.test.mjs` is enough locally; changes t
 Nix files (`flake.nix`, `lib/`, `nix/`, `templates/`, `tests/`) also need both
 `nix flake check` commands, and run `nix fmt` on changed Nix files.
 
+To check how Foundry behaves, read its sources through a sibling project's
+`foundryvtt-api` link (for example `../ewhen08x/foundryvtt-api/`; this repository has
+none). `docs/foundry-sources.md` says where to look.
+
 ## Architecture
 
 Files that need more explanation have it in their header comment. Keep it there.

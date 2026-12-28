@@ -293,7 +293,9 @@ let
         FIXTURE_RECOVERY_EXAMPLE = "${../docs/examples/fixture-recovery}";
       }
       ''
-        node --test --test-reporter=tap ${filter} ${../tools}/${files} | tee log
+        # The limit is for each test that sets none of its own. Without a forced exit,
+        # what a timed-out test left running would keep Node from ending.
+        node --test --test-timeout=120000 --test-force-exit --test-reporter=tap ${filter} ${../tools}/${files} | tee log
         # A filter that matches no test would pass.
         grep -q '^# pass [1-9]' log
         touch "$out"
@@ -540,7 +542,11 @@ sessionChecks
     pkgs.runCommand "foundry-archives-evaluation" { } "touch $out";
   # The session tests take about 20 seconds each, so each has its own derivation
   # and they build in parallel.
-  development-runtime = runtimeCheck "other" ''--test-skip-pattern="a session "'' "*.test.mjs";
+  # This one runs the rest: it skips exactly what they select.
+  development-runtime =
+    runtimeCheck "other"
+      ''--test-skip-pattern="${pkgs.lib.concatStringsSep "|" (builtins.attrValues sessions)}"''
+      "*.test.mjs";
   foundry-13 = check "13.999" ".";
   foundry-14 = check "14.999" "resources/app";
 }
