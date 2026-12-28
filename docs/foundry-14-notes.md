@@ -118,7 +118,7 @@ world for this note (OpenQuest's OQ-58 and OQ-59 record earlier live checks).
   under the default `CONFIG.ActiveEffect.expiryAction = "update"`
   (`client/helpers/active-effect-registry.mjs:132-165`, `client/config.mjs:2059`),
   leaving the effect stored but inactive. Non-temporary effects clear the flag
-  (`client/documents/active-effect.mjs:331`) and a time-based effect with time
+  (`client/documents/active-effect.mjs:332`) and a time-based effect with time
   remaining clears it too (`:377`). Reload prepares data and calls
   `ActiveEffectRegistry#_initialize` (`client/game.mjs:916-925`), which only updates
   durations (`client/helpers/active-effect-registry.mjs:29-39`); it does not run
