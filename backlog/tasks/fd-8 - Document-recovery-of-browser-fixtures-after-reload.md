@@ -5,11 +5,11 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-27T00:13:23Z'
-updated_date: '2026-12-28T17:51:55Z'
+updated_date: '2026-12-28T18:07:00Z'
 field_updated_at:
   status: '2026-12-28T17:51:55.177Z'
   assignee: '2026-12-28T17:47:21.655Z'
-  content: '2026-12-28T17:51:55.177Z'
+  content: '2026-12-28T18:07:00.839Z'
 labels:
   - ready-for-agent
 milestone: m-0
@@ -64,5 +64,5 @@ Workspace .::doc-1 (December 2026 tooling review)
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Added a worked example in docs/examples/fixture-recovery/, shipped in foundry-dev-docs and described in docs/live-verification.md. Ids are recorded in localStorage before each write (checked against the 14.371 sources: keepId keeps the id), so a reload cannot lose one. A recovery suite removes only recorded documents and drops each id once its document is gone, including documents that no longer validate. Ready state, GM, world and system are checked before every write. Verified with node --test, both nix flake check commands and mutations of the safeguards. Limits: tested against a fake world, not in a live Foundry; the runner reports a successful recovery as failed because recovered documents are missing afterwards.
+Added a worked example in docs/examples/fixture-recovery/, shipped in foundry-dev-docs and described in docs/live-verification.md. Ids are recorded in localStorage before each write, so a reload cannot lose one (the 14.371 server keeps a given id with keepId). A recovery suite deletes only recorded documents and drops each id once a server query confirms that the document is gone. Cleanup waits for creations still on their way. Ready state, GM, world, system and generation are checked before every write. Verified with node --test (140 pass) and both nix flake check commands. Limits: tested against a fake world, not in a live Foundry; the runner reports a successful recovery as failed because recovered documents are missing afterwards; ids recorded shortly before the browser is stopped can be lost, because Chromium saves localStorage with a delay.
 <!-- SECTION:FINAL_SUMMARY:END -->

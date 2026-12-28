@@ -110,7 +110,8 @@ export default async ({ check, defer, until, skip, note }) => {
 | `skip(name, reason)` | Reports something that was not checked. |
 | `note(key, value)` | Adds a JSON value to the report. |
 
-- Register each `defer` right after creating what it removes.
+- Register each `defer` right after creating what it removes. Only `removeFixtures` from
+  [the recovery example](#recover-fixtures-after-a-reload) goes before the first creation.
 - A `console.error`, an uncaught error or an unhandled rejection fails the suite,
   unless it matches `development.test.allowedErrors`.
 - A failure is reported with its section, the open windows and their active tabs, as they
@@ -136,12 +137,12 @@ export default async ({ check, defer, until, skip, note }) => {
 
 ## Recover fixtures after a reload
 
-A reload, a closed tab or a lost connection ends a suite without its `defer` tasks, and
-its documents stay in the world. The example in
+A reload or a closed tab ends a suite without its `defer` tasks, and its documents stay
+in the world. The example in
 [`examples/fixture-recovery/`](examples/fixture-recovery/) records their ids in the tab's
 `localStorage`, so that a later run can remove exactly those. Copy the directory to your
-suites, set `WORLD` and `SYSTEM` in `fixtures.mjs` and the actor type in `smoke.mjs`, and
-configure both suites. Keep the recovery suite out of `default`:
+suites, set `WORLD`, `SYSTEM` and `GENERATION` in `fixtures.mjs` and the actor type in
+`smoke.mjs`, and configure both suites. Keep the recovery suite out of `default`:
 
 ```nix
 development.test = {
@@ -156,22 +157,26 @@ development.test = {
 
 | Moment | What happens |
 | --- | --- |
-| Start | `startFixtures()` refuses to run while an earlier record exists. Register `defer(() => removeFixtures())` right after it, before the first creation. |
-| Creation | `createFixture(Actor, data)` chooses the id, records it, and only then creates the document with that id. A reload at any point leaves no unrecorded document. |
-| Partial creation | If a later creation fails, the suite's own `defer` removes the earlier ones. |
+| Start | `startFixtures()` refuses to run while an earlier record exists. Register `defer(removeFixtures)` right after it, before the first creation. |
+| Creation | `createFixture(Actor, data)` chooses the id, records it, and only then creates the document with that id. A reload at any point leaves no unrecorded fixture. |
+| Partial creation | If a later creation fails, the suite's own `defer` removes the others, after waiting for those still on their way. |
 | Reload | The record stays. `start-dev test --suite=recover-fixtures` removes the recorded documents, last one first. |
-| Failed deletion | That document stays in the record, the others are still removed, and the suite fails. Fix the cause and run the recovery again. |
-| Confirmed cleanup | An id leaves the record once its document is gone from the world. The record is deleted with the last one. |
+| Failed deletion | That document stays in the record, the others are still removed, and the suite fails. Fix the cause, reload the tab and run the recovery again. |
+| Confirmed cleanup | An id leaves the record once the server confirms that its document is gone. The record is deleted with the last one. |
 
-- Every write first checks that the game is ready, the user is a GM, and the world and
-  system are the ones in `fixtures.mjs`. Otherwise documents and record stay as they are.
-  An invalid record is refused and kept too.
-- A recovery that removes something is reported as failed: the runner lists each removed
-  document as `missing`, and a removed scene's tokens with it. Compare those lines with
-  the `removed` note (`--verbose` or `--json`): anything else was not removed by the
-  recovery. Then run it again. It passes when nothing is left.
+- Every write first checks that the game is ready, the user is a GM, and the world, system
+  and Foundry generation are the ones in `fixtures.mjs`. Otherwise documents and record stay
+  as they are. An invalid record is refused and kept too.
+- If the runner lost its connection or timed out, the suite may still be running, and the
+  recovery is refused until it ends. Reload the tab first.
+- A recovery that removes something is reported as failed, because the runner lists the
+  documents it misses. The `removed` note (`--verbose` or `--json`) names every document the
+  recovery deleted. Look into a `missing` line that is not in the note: Foundry
+  deletes some documents along with others, such as a scene's tokens and combats. Then run
+  the recovery again: it passes when nothing is left.
 - Create every fixture with `createFixture`. Items, tokens and other documents embedded in
-  a fixture are deleted with it. Those embedded in other documents, chat messages the
-  system posts, and changed settings are not covered.
-- The record belongs to the browser profile and Foundry's address. Recover on the same
-  port, and before deleting the `browserProfile` directory.
+  a fixture are deleted with it. Not covered are documents embedded in anything else, chat
+  messages that Foundry or the system posts, and changed settings.
+- Recover before stopping `start-dev`: Chromium saves `localStorage` with a delay, so ids
+  recorded in the last minute or so can be lost with the browser. The record belongs to the
+  browser profile and Foundry's address, so keep the port and the `browserProfile` directory.
