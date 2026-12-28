@@ -699,7 +699,7 @@ activation flows. They do not start a licensed Foundry server.
 The `backlog-md` check runs the packaged Backlog.md: it creates a project and a
 task, then lists it.
 The development shell provides Node.js 24 and esbuild, so `node --test tools/*.test.mjs`
-runs all runtime tests there. Outside the shell, tests that bundle suites are skipped if
+runs the bundling tests there. Outside the shell, tests that bundle suites are skipped if
 `esbuild` is not on PATH. The lock file was copied from flexible-d6 to preserve its
 toolchain baseline.
 
