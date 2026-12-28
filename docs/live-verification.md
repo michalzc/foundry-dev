@@ -3,6 +3,8 @@
 For people and coding agents working on a project with `development` configured.
 Commands and options are in the [foundry-dev README](https://github.com/michalzc/foundry-dev#readme);
 the dev shell links this directory's files and that README as `foundry-dev-docs`.
+A consuming project may keep its own live-QA recipe under `.claude/skills/` (for
+example OpenQuest's `dev-world-qa`); read it before launching that project's world.
 
 ## Start or attach
 

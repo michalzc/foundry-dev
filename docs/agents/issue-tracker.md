@@ -10,6 +10,9 @@ finishing tasks. This page adds only what is specific to this project.
 Commit task changes together with the work they describe. The repository is also
 a project of the workspace in `../foundry-projects-workspace`. Dependencies work
 only within one project, so read the description for blockers in other projects.
+Workspace docs referenced as `Workspace .::doc-N` in a task description live in
+`../foundry-projects-workspace/backlog/docs/`; read `doc-N` there with
+`backlog --project . doc view doc-N`.
 
 ## Branches
 
