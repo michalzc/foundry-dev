@@ -73,8 +73,10 @@ nix develop
 ```
 
 Commit the project's lock file to pin its shared environment. Upgrade it with
-`nix flake update foundry-dev`. This does not change the project's Foundry
-version or hash. Each project can upgrade independently.
+`nix flake update foundry-dev`. This does not move the project to another
+Foundry version. A hash declared in the project also stays the same, while a
+[preset's](#foundry-archives) hash comes from foundry-dev, so an update brings any
+correction to it. Each project can upgrade independently.
 
 ## Factory API
 
@@ -777,8 +779,10 @@ argument forwarding, invalid ports, launches outside Git, and API link safety.
 Development checks exercise generated system/module launchers, configuration
 validation, and the Node.js launcher tests, including mocked HTTP and CDP
 activation flows. They do not start a licensed Foundry server.
-The `project-template` and `foundry-archives` checks evaluate which archive the
-template, a preset override and an inline declaration ask for, without needing it.
+The `project-template` check evaluates the project template: its identity, ports,
+Foundry archive and every output. It fails when the template's configuration is
+invalid. The `foundry-archives` check evaluates which archive a preset override and
+an inline declaration ask for. Neither needs the archive.
 The `backlog-md` check runs the packaged Backlog.md: it creates a project and a
 task, then lists it.
 The development shell provides Node.js 24 and esbuild, so `node --test tools/*.test.mjs`

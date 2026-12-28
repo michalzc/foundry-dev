@@ -90,12 +90,15 @@ Nix files (`flake.nix`, `lib/`, `nix/`, `templates/`, `tests/`) also need
   npm, start-foundry and Chromium scripts plus their shared WebSocket helper;
   the Chromium fixture's header lists the control files that trigger startup
   errors, reloads and disconnects.
-- `tests/default.nix`: Nix checks. They swap the licensed package for a
-  synthetic ZIP fixture and replace store paths in generated scripts while
-  stripping their string context (`replace` / `replaceDependency`), so the
-  `requireFile` archive is never realised. `development-config` asserts
-  invalid configs are rejected through `builtins.tryEval`. `project-template`
-  evaluates `templates/project/flake.nix` with this flake's factory.
+- `tests/default.nix`: Nix checks. Those that run the launchers swap the
+  licensed package for a synthetic ZIP fixture and replace store paths in
+  generated scripts while stripping their string context (`replace` /
+  `replaceDependency`), so the `requireFile` archive is never realised.
+  `development-config` asserts invalid configs are rejected through
+  `builtins.tryEval`. `project-template` evaluates
+  `templates/project/flake.nix` with this flake's `lib`, and
+  `foundry-archives` evaluates preset overrides and inline declarations; both
+  only evaluate, so they must not depend on the package they inspect.
   `backlog-md` uses no fixture: it runs the real executable in a scratch Git
   repository.
 
