@@ -120,6 +120,31 @@ test('the sidebar\'s own token directory may open late, but not a popped-out one
   assert.deepEqual((await runSuite(options, page, () => failing)).checks.at(-1).context.applications, [{ id: 'tokens-tab', name: 'Object', tabs: {} }]);
 });
 
+test('legacy ApplicationV1 windows are reported in failure context and cleanup, but initial ones are not leaks', { timeout: 10000 }, async () => {
+  const { page } = fakePage();
+  page.ui = { windows: { existing: new (class ExistingSheet {})() } };
+  const result = await runSuite(options, page, () => ({ check }) => {
+    page.ui.windows.legacy = new (class LegacySheet {
+      _tabs = [{ group: 'primary', active: 'skills' }, { active: 'notes' }, { group: 'unset', active: null }];
+    })();
+    check('total', false);
+  });
+  assert.deepEqual(result.cleanup, ['open window: legacy (LegacySheet)']);
+  assert.deepEqual(result.checks[0].context.applications, [
+    { id: 'existing', name: 'ExistingSheet', tabs: {} },
+    { id: 'legacy', name: 'LegacySheet', tabs: { primary: 'skills', 1: 'notes' } },
+  ]);
+
+  const clean = fakePage();
+  clean.page.ui = { windows: {} };
+  const closed = await runSuite(options, clean.page, () => ({ check, defer }) => {
+    clean.page.ui.windows.legacy = new (class LegacySheet {})();
+    defer(() => { delete clean.page.ui.windows.legacy; });
+    check('ok', true);
+  });
+  assert.deepEqual(closed.cleanup, []);
+});
+
 test('saving a setting or fog for the first time is not a leak, but a changed value is', async () => {
   const { page, values } = fakePage();
   const saved = ['Setting', 'FogExploration'].map(documentName => Object.assign(new Map(), { documentName }));
