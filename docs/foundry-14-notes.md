@@ -175,3 +175,19 @@ original function.
   (`client/applications/sheets/active-effect-config.mjs:229`) treats every `<select>`
   whose name ends in `.type` as a change row, and throws if that row has no
   `.priority` input. Name the selects a subclass adds differently.
+- An item's effects are readable, from their source, in the owning actor's
+  `prepareBaseData`: `ClientDocument#_initialize` initializes the whole document,
+  embedded collections included, before it calls `_safePrepareData`
+  (`client/documents/abstract/client-document.mjs:60-67`), and documents in a
+  collection still being initialized do not prepare themselves (`:63`). The items'
+  own prepared data does not exist yet at that point, so read `item._source`.
+- Creating, updating or deleting an effect on an item resets the owning actor on
+  every client: `Actor#_on{Create,Update,Delete}DescendantDocuments` call
+  `this.reset()` when the direct parent is an `Item`
+  (`client/documents/actor.mjs:718-761`), then re-render its sheets. The matching
+  `_pre…DescendantDocuments` methods run on the actor before the change, with the
+  item as `parent` (`client/data/client-backend.mjs:155,319,445`).
+- A copy of an item has the same effect IDs as the original, also on the same actor:
+  `keepEmbeddedIds` defaults to `true` (`common/abstract/_types.mjs:121`). Tell
+  effects of one actor apart by item ID and effect ID together. Checked live in
+  `oq-dev` on 14.371 (2026-12-29).
