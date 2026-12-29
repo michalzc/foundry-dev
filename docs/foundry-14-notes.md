@@ -106,6 +106,23 @@ collection. A document that fails validation at load was not tried live.
   for ActiveEffects and Items on fresh and initialized unlinked tokens, before and
   after reload. The Apply effect dialog consequence reported in OQ-59 was not
   reproduced separately.
+- After a page load, an operation on the effects of an item that the token's delta
+  holds is lost on that client at the next write to the token's actor. The server's
+  data stays right, so another reload repairs it, but anything computed in between
+  uses the reverted effect. `BaseActorDelta.applyDelta`
+  (`common/documents/actor-delta.mjs:92-108`) builds the synthetic actor from a copy
+  of the delta, so the item's `_source` is not its entry in
+  `token.delta._source.items`, and the operation changes only the item's.
+  `ActorDelta#_handleDeltaCollectionUpdates`
+  (`client/documents/actor-delta.mjs:170-178`) leaves an item the delta already
+  manages alone, and every write to the actor rebuilds it from the delta
+  (`common/documents/token.mjs:1046`). An operation on the item itself links the two
+  (`client/data/client-backend.mjs:333`); linked actors, items created since the load
+  and items still inherited from the base actor are not affected. Workaround: when
+  the direct parent is an `Item` that `token.delta.items` manages, call
+  `token.delta.items.set(item.id, item)` in the actor's
+  `_pre{Create,Update,Delete}DescendantDocuments`, which run on every client.
+  Reproduced, and the workaround checked, live in `oq-dev` on 14.371 (2026-12-29).
 
 ## Status effects
 
